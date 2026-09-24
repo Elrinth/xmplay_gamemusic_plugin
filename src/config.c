@@ -96,8 +96,10 @@ void gc_config_defaults(gc_config *c)
 	c->engine_sgc = GC_ENG_AUTO;
 	c->engine_gsf = GC_ENG_AUTO;
 	c->fatso_pal = 0;
-	c->fatso_highpass = 0;
-	c->fatso_lowpass = 0;
+	c->fatso_highpass = 1;
+	c->fatso_lowpass = 1;
+	c->fatso_prepass = 1;
+	c->fatso_ignore_version = 1;
 	c->gsf_interpolation = 1;
 	c->gsf_loops = 2;
 	c->usf_hle_audio = 1;
@@ -113,9 +115,9 @@ void gc_config_defaults(gc_config *c)
 	c->fatso_fds_pop = 1;
 	c->fatso_no_silence_if_time = 1;
 	c->fatso_invert_hz = 210;
-	c->fatso_hpf_hz = 120;
-	c->fatso_lpf_hz = 12000;
-	c->fatso_pre_hz = 120;
+	c->fatso_hpf_hz = 150;
+	c->fatso_lpf_hz = 40000;
+	c->fatso_pre_hz = 40;
 	c->nsfplay_irq = 1;
 	c->nsfplay_n163_mux = 1;
 	for (i = 0; i < GC_MAX_CHANNELS; ++i) {
@@ -316,6 +318,9 @@ static void rewrite_ini(const gc_config *c)
 	fprintf(f, "fatso_invert_hz=%d\n", c->fatso_invert_hz);
 	fprintf(f, "fatso_no_silence_if_time=%d\n", c->fatso_no_silence_if_time);
 	fprintf(f, "fatso_prepass=%d\n", c->fatso_prepass);
+	fprintf(f, "fatso_hpf_hz=%d\n", c->fatso_hpf_hz);
+	fprintf(f, "fatso_lpf_hz=%d\n", c->fatso_lpf_hz);
+	fprintf(f, "fatso_pre_hz=%d\n", c->fatso_pre_hz);
 	fprintf(f, "gbs_use_int=%d\n", c->gbs_use_int);
 	fprintf(f, "gbs_highpass=%d\n", c->gbs_highpass);
 	fprintf(f, "spc_interp=%d\n", c->spc_interp);
@@ -450,6 +455,16 @@ int gc_config_load(gc_config *c)
 	c->fatso_invert_hz = get_int("gamemusic", "fatso_invert_hz", c->fatso_invert_hz, ini);
 	c->fatso_no_silence_if_time = get_int("gamemusic", "fatso_no_silence_if_time", c->fatso_no_silence_if_time, ini) ? 1 : 0;
 	c->fatso_prepass = get_int("gamemusic", "fatso_prepass", c->fatso_prepass, ini) ? 1 : 0;
+	c->fatso_hpf_hz = get_int("gamemusic", "fatso_hpf_hz", c->fatso_hpf_hz, ini);
+	c->fatso_lpf_hz = get_int("gamemusic", "fatso_lpf_hz", c->fatso_lpf_hz, ini);
+	c->fatso_pre_hz = get_int("gamemusic", "fatso_pre_hz", c->fatso_pre_hz, ini);
+	/* Match NotSo Fatso SetAdvancedOptions clamps (allow 40 / 40000). */
+	if (c->fatso_hpf_hz < 50) c->fatso_hpf_hz = 50;
+	if (c->fatso_hpf_hz > 5000) c->fatso_hpf_hz = 5000;
+	if (c->fatso_lpf_hz < 8000) c->fatso_lpf_hz = 8000;
+	if (c->fatso_lpf_hz > 60000) c->fatso_lpf_hz = 60000;
+	if (c->fatso_pre_hz < 0) c->fatso_pre_hz = 0;
+	if (c->fatso_pre_hz > 1000) c->fatso_pre_hz = 1000;
 	c->gbs_use_int = get_int("gamemusic", "gbs_use_int", c->gbs_use_int, ini) ? 1 : 0;
 	c->gbs_highpass = get_int("gamemusic", "gbs_highpass", c->gbs_highpass, ini) ? 1 : 0;
 	c->spc_interp = get_int("gamemusic", "spc_interp", c->spc_interp, ini);
@@ -546,6 +561,9 @@ int gc_config_save(const gc_config *c)
 	set_int("gamemusic", "fatso_invert_hz", c->fatso_invert_hz, c->ini_path);
 	set_int("gamemusic", "fatso_no_silence_if_time", c->fatso_no_silence_if_time, c->ini_path);
 	set_int("gamemusic", "fatso_prepass", c->fatso_prepass, c->ini_path);
+	set_int("gamemusic", "fatso_hpf_hz", c->fatso_hpf_hz, c->ini_path);
+	set_int("gamemusic", "fatso_lpf_hz", c->fatso_lpf_hz, c->ini_path);
+	set_int("gamemusic", "fatso_pre_hz", c->fatso_pre_hz, c->ini_path);
 	set_int("gamemusic", "gbs_use_int", c->gbs_use_int, c->ini_path);
 	set_int("gamemusic", "gbs_highpass", c->gbs_highpass, c->ini_path);
 	set_int("gamemusic", "spc_interp", c->spc_interp, c->ini_path);

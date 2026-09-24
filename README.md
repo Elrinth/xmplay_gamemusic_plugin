@@ -1,4 +1,4 @@
-# xmp-gamemusic 1.0.11
+# xmp-gamemusic 1.0.12
 
 Native **32-bit** XMPlay input plugin for chip / console music.
 Display name **Game Music**. DLL `xmp-gamemusic.dll`.
@@ -10,7 +10,7 @@ of `in_nez.dll` or `in_notsofatso.dll`.
 Intended home: `Elrinth/xmplay_gamemusic_plugin`.
 
 Classic XMPlay is **32-bit only**. This DLL is PE32 i386.
-VERSIONINFO FILEVERSION is **1.0.11.0**; `PLUGIN_XMPVER` is **1001100**.
+VERSIONINFO FILEVERSION is **1.0.12.0**; `PLUGIN_XMPVER` is **1001200**.
 
 ## Install
 
@@ -67,6 +67,14 @@ an engine. Forcing GME on FM KSS will sound wrong — that is GME, not us.
 
 Forced stereo widen / reverb from old `xmp-gme` are **not** defaults.
 Stereo width default is **0**.
+
+## 1.0.12
+
+- **Default NSF audio filters:** high-pass **150 Hz**, low-pass **40000 Hz**, pre-pass **40** enabled; DMC / N106 / FDS pop reducers and **Ignore NSF Version Number** on (pop reducers were already default on).
+- Persist `fatso_hpf_hz` / `fatso_lpf_hz` / `fatso_pre_hz` in `xmp-gamemusic.ini` (and Linux rewrite dump) like the other Fatso settings.
+- **NSFPlay** (default NSF engine) now maps those HPF/LPF Hz values onto its HPF/LPF config, and maps DMC pop → `APU2_OPTION3` (DPCM anti-click). Pre-pass / N106 / FDS pop / ignore-version stay Fatso-oriented (NSFPlay already accepts any NSF version).
+- **Existing ini:** saved values are kept — re-tick filters / ignore-version or delete the keys if you want the new defaults.
+- Version **1.0.12**.
 
 ## 1.0.11
 
@@ -245,7 +253,7 @@ TIME.
 make          # host tests + dist/xmp-gamemusic.dll
 make dll
 make test
-make pack     # xmp-gamemusic-1.0.11.zip = dll + README.md
+make pack     # xmp-gamemusic-1.0.12.zip = dll + README.md
 ```
 
 Emulation cores are built at `-O2`.

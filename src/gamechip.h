@@ -9,8 +9,8 @@ extern "C" {
 #endif
 
 #define PLUGIN_NAME    "Game Music"
-#define PLUGIN_VERSION "1.0.11"
-#define PLUGIN_XMPVER  1001100 /* 1*1000000+0*10000+11*100; FILEVERSION 1.0.11.0 */
+#define PLUGIN_VERSION "1.0.12"
+#define PLUGIN_XMPVER  1001200 /* 1*1000000+0*10000+12*100; FILEVERSION 1.0.12.0 */
 
 #define GC_MAX_PATH        1024
 #define GC_MAX_TITLE       256
@@ -32,7 +32,8 @@ extern "C" {
 /* 1.0.8: NEZ M3U H:MM:SS (0:02:09 = 129s, not ~2s). */
 /* 1.0.9: trust M3U [250ms,15s] SFX + live silence-end SetLength for unlisted SFX. */
 /* 1.0.10: live SetLength for confident deferred measure.
- * 1.0.11: loop commit floor 55s -> 15s (Zelda II track3 ~38s). */
+ * 1.0.11: loop commit floor 55s -> 15s (Zelda II track3 ~38s).
+ * 1.0.12: default NSF filters HPF150/LPF40k/pre40 on; NSFPlay honors them. */
 /* Library placeholders — never expose these as TIME. */
 #define GC_DUMMY_GME_MS    150000 /* GME unknown play_length: 2:30 */
 #define GC_DUMMY_3MIN_MS   180000

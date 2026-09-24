@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 
 struct nsf_state {
 	xgm::NSF *nsf;
@@ -56,6 +57,90 @@ static void nsf_playback_clear(nsf_state *s)
 	s->nsf->loop_num = -1;
 	s->nsf->playlist_mode = false;
 	s->nsf->SetDefaults(play_ms, s->nsf->fade_in_ms, s->loops > 0 ? s->loops : 1);
+}
+
+
+/* Map Fatso-style cutoff Hz to NSFPlay's opaque HPF (0–256, 256=off) /
+   LPF (0–400) knobs. Formulas match xgm/devices/Audio/filter.h. */
+static int nsfplay_hpf_from_hz(int hz)
+{
+	double target, best_err;
+	int c, best;
+	if (hz <= 0)
+		return 256; /* off */
+	/* fc ≈ 1/(2π·R·C), R=270, C=2e-4·(1-(1-(c+1)/256)^0.05) */
+	target = (double)hz;
+	best = 83;
+	best_err = 1e300;
+	for (c = 0; c <= 255; ++c) {
+		double frac = 1.0 - (double)(c + 1) / 256.0;
+		double C = 2.0e-4 * (1.0 - pow(frac, 0.05));
+		double fc, err;
+		if (C <= 0.0)
+			continue;
+		fc = 1.0 / (2.0 * 3.14159265358979323846 * 270.0 * C);
+		err = fc - target;
+		if (err < 0)
+			err = -err;
+		if (err < best_err) {
+			best_err = err;
+			best = c;
+		}
+	}
+	return best;
+}
+
+static int nsfplay_lpf_from_hz(int hz)
+{
+	double target, best_err;
+	int c, best;
+	if (hz <= 0)
+		return 0; /* off */
+	/* fc ≈ 1/(2π·R·C), R=4700, C=(c/400)^2 · 1e-10 · 400 */
+	target = (double)hz;
+	best = 58;
+	best_err = 1e300;
+	for (c = 1; c <= 400; ++c) {
+		double C = pow((double)c / 400.0, 2.0) * 1.0e-10 * 400.0;
+		double fc, err;
+		if (C <= 0.0)
+			continue;
+		fc = 1.0 / (2.0 * 3.14159265358979323846 * 4700.0 * C);
+		err = fc - target;
+		if (err < 0)
+			err = -err;
+		if (err < best_err) {
+			best_err = err;
+			best = c;
+		}
+	}
+	return best;
+}
+
+static void nsf_apply_cfg_filters(xgm::NSFPlayerConfig *config, const gc_config *cfg)
+{
+	int hpf_on, lpf_on;
+	if (!config || !cfg)
+		return;
+	/* When plugin filters are off, leave NSFPlay stock HPF=164 / LPF=112. */
+	hpf_on = cfg->fatso_highpass || cfg->filter_mode == 1;
+	lpf_on = cfg->fatso_lowpass || cfg->filter_mode == 2;
+	if (hpf_on) {
+		int hz = cfg->fatso_hpf_hz > 0 ? cfg->fatso_hpf_hz :
+		         (cfg->filter_mode == 1 && cfg->filter_hz > 0 ? cfg->filter_hz : 150);
+		(*config)["HPF"] = nsfplay_hpf_from_hz(hz);
+	}
+	if (lpf_on) {
+		int hz = cfg->fatso_lpf_hz > 0 ? cfg->fatso_lpf_hz :
+		         (cfg->filter_mode == 2 && cfg->filter_hz > 0 ? cfg->filter_hz : 40000);
+		(*config)["LPF"] = nsfplay_lpf_from_hz(hz);
+	}
+	/* Closest NSFPlay equivalents to Fatso pop reducers / ignore-$4011. */
+	(*config)["APU2_OPTION3"] = cfg->fatso_dmc_pop ? 1 : 0; /* OPT_DPCM_ANTI_CLICK */
+	if (cfg->fatso_ignore_4011)
+		(*config)["APU2_OPTION0"] = 0; /* OPT_ENABLE_4011 off */
+	/* N106/FDS pop reducers and ignore-version have no NSFPlay knobs;
+	   NSFPlay already accepts any NSF version. Pre-pass is Fatso-only. */
 }
 
 static int nsf_can(gc_format fmt)
@@ -137,6 +222,10 @@ static int nsf_ensure_measure(nsf_state *s)
 	(*s->mconfig)["IRQ_ENABLE"] = (*s->config)["IRQ_ENABLE"].GetInt();
 	(*s->mconfig)["REGION"] = (*s->config)["REGION"].GetInt();
 	(*s->mconfig)["N163_OPTION0"] = (*s->config)["N163_OPTION0"].GetInt();
+	(*s->mconfig)["HPF"] = (*s->config)["HPF"].GetInt();
+	(*s->mconfig)["LPF"] = (*s->config)["LPF"].GetInt();
+	(*s->mconfig)["APU2_OPTION0"] = (*s->config)["APU2_OPTION0"].GetInt();
+	(*s->mconfig)["APU2_OPTION3"] = (*s->config)["APU2_OPTION3"].GetInt();
 	s->mplayer->SetConfig(s->mconfig);
 	if (!s->mplayer->Load(s->mnsf)) {
 		nsf_free_measure(s);
@@ -184,6 +273,7 @@ static gc_eng_state *nsf_open(const unsigned char *data, size_t len, int rate,
 	(*s->config)["N163_OPTION0"] = (cfg && !cfg->nsfplay_n163_mux) ? 0 : 1;
 	(*s->config)["APU2_OPTION5"] = 0;
 	(*s->config)["APU2_OPTION7"] = 0;
+	nsf_apply_cfg_filters(s->config, cfg);
 	s->fade_ms = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
 	s->loops = cfg ? cfg->loop_count : 1;
 	if (s->loops < 1)
