@@ -9,8 +9,8 @@ extern "C" {
 #endif
 
 #define PLUGIN_NAME    "Game Music"
-#define PLUGIN_VERSION "1.0.12"
-#define PLUGIN_XMPVER  1001200 /* 1*1000000+0*10000+12*100; FILEVERSION 1.0.12.0 */
+#define PLUGIN_VERSION "1.0.13"
+#define PLUGIN_XMPVER  1001300 /* 1*1000000+0*10000+13*100; FILEVERSION 1.0.13.0 */
 
 #define GC_MAX_PATH        1024
 #define GC_MAX_TITLE       256

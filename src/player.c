@@ -136,6 +136,18 @@ static int dedup_engines(gc_engine *list, int n)
 	return w;
 }
 
+static int file_has_embedded_nsfe_times(const gc_player *p)
+{
+	if (!p)
+		return 0;
+	/* .nsfe (and NSF2 with a time chunk) already store per-track TIME. */
+	if (p->format == GC_FMT_NSFE)
+		return 1;
+	if (p->info.length_src[0] && strcmp(p->info.length_src, "NSFe") == 0)
+		return 1;
+	return 0;
+}
+
 static int chip_needs_default_play(gc_format fmt)
 {
 	switch (fmt) {
@@ -195,17 +207,21 @@ static int measure_one_track(gc_player *p, const gc_config *cfg, int track0)
 {
 	int cap = gc_config_untagged_cap_ms(cfg);
 	int fade = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
-	int ms = 0;
+	int ms = 0, pcm = 0;
 	if (fade < 0)
 		fade = 0;
 	if (p->ops && p->ops->measure_ms)
 		ms = p->ops->measure_ms(p->eng, track0, cap, fade);
 	if (ms > 0 && !length_is_confident(ms))
 		ms = 0;
-	if (ms <= 0)
-		ms = gc_measure_pcm_ms(p->ops, p->eng, track0, p->rate, cap, fade);
-	if (ms > 0 && !length_is_confident(ms))
-		ms = 0;
+	/* Cross-check short APU hits with PCM. A register match can lock onto
+	   a phrase (Batman title was 25s; the song loop is ~37s). */
+	if (ms <= 0 || ms < 45000)
+		pcm = gc_measure_pcm_ms(p->ops, p->eng, track0, p->rate, cap, fade);
+	if (pcm > 0 && !length_is_confident(pcm))
+		pcm = 0;
+	if (pcm > 0 && (ms <= 0 || pcm > ms + 2000))
+		ms = pcm;
 	if (ms <= 0)
 		return 0;
 	if (ms > GC_CAP_MS)
@@ -215,6 +231,8 @@ static int measure_one_track(gc_player *p, const gc_config *cfg, int track0)
 	return ms;
 }
 
+/* Tags / length cache / untagged-max only. Do not emulate here — a GBS
+   PCM scan of the start track froze XMPlay on "Opening...". */
 static void apply_chip_defaults(gc_player *p, const gc_config *cfg, const gc_len_rec *cache)
 {
 	int i, fade, did_cache = 0, used_fallback = 0;
@@ -393,6 +411,49 @@ static void defer_measure_poll(gc_player *p)
 		/* Detector gave up — keep 10-min. Clear pending so we do not spin. */
 		p->track_pending_measure[p->track] = 0;
 	}
+}
+
+/* NSFe export: measure every untagged track now (the user asked for it,
+   so this ignores measure_untagged). Confident results go to info + cache
+   through apply_measured_length; the rest keep the 10-min default. */
+int gc_player_measure_untagged_tracks(gc_player *p, int (*should_cancel)(void))
+{
+	gc_config tmp;
+	int i, saved, n = 0;
+	if (!p || file_has_embedded_nsfe_times(p))
+		return 0;
+	if (!chip_needs_default_play(p->format) || !p->ops)
+		return 0;
+	if (p->ops->defer_measure_cancel)
+		p->ops->defer_measure_cancel(p->eng);
+	p->defer_active = 0;
+	gc_config_defaults(&tmp);
+	tmp.measure_untagged = 1;
+	tmp.untagged_max_sec = p->defer_cap_ms / 1000;
+	if (tmp.untagged_max_sec < 10)
+		tmp.untagged_max_sec = 10;
+	tmp.fade_ms = p->defer_fade_ms;
+	saved = p->track;
+	for (i = 0; i < p->info.track_count && i < GC_MAX_TRACKS; ++i) {
+		int ms;
+		if (should_cancel && should_cancel())
+			break;
+		if (p->track_tagged[i])
+			continue;
+		if (!p->track_pending_measure[i] &&
+		    p->info.tracks[i].duration_ms != p->untagged_fallback_ms)
+			continue; /* confident cache hit */
+		ms = measure_one_track(p, &tmp, i);
+		if (ms > 0 && length_is_confident(ms)) {
+			apply_measured_length(p, i, ms, 0);
+			n++;
+		}
+		p->track_pending_measure[i] = 0;
+	}
+	if (p->ops->set_track)
+		p->ops->set_track(p->eng, saved);
+	p->track = saved;
+	return n;
 }
 
 static void reset_silence_state(gc_player *p)

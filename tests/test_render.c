@@ -7,6 +7,7 @@
 #include "archive.h"
 #include "vfs.h"
 #include "lencache.h"
+#include "nsfe_write.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +15,9 @@
 #include <math.h>
 #include <locale.h>
 #include <unistd.h>
-#include <sys/wait.h>
+#ifndef _WIN32
+#include <sys/wait.h> /* zelda2 fork check is POSIX-only */
+#endif
 
 static int fails;
 
@@ -307,8 +310,8 @@ int main(void)
 	cfg.auto_normalize = 1;
 	expect(cfg.chan_pan[0] == -19 && cfg.chan_pan[1] == 19,
 	       "NES mixer default pans Sq1 −19 / Sq2 +19");
-	expect(cfg.chan_vol[2] == 124 && cfg.chan_vol[0] == 255,
-	       "NES mixer default Tri vol 124 / Sq vol 255");
+	expect(cfg.chan_vol[2] == 255 && cfg.chan_vol[0] == 255,
+	       "NES mixer default Tri vol 255 / Sq vol 255");
 	expect(cfg.gbs_highpass == 0, "GB high-pass off by default");
 	expect(cfg.gbs_use_int == 0, "GB Use INT off by default");
 	expect(cfg.use_tag_length == 1, "Use M3U / tag length on by default");
@@ -688,7 +691,10 @@ int main(void)
 		mcfg.fatso_silence_ms = 1200;
 		p = gc_player_open(nsf, nsf_n, "fixture.nsf", NULL, 0, &mcfg);
 		if (p) {
-			int ms = gc_player_length_ms(p);
+			int ms;
+			gc_player_measure_untagged_tracks(p, NULL);
+			gc_player_set_track(p, 0);
+			ms = gc_player_length_ms(p);
 			int sum = 0, i, ntr;
 			gc_info minf;
 			expect(!gc_is_dummy_length_ms(ms), "measured NSF TIME is not a dummy");
@@ -755,6 +761,7 @@ int main(void)
 		if (p) {
 			gc_info minf;
 			int a, b, c, fb;
+			gc_player_measure_untagged_tracks(p, NULL);
 			gc_player_info(p, &minf);
 			a = minf.tracks[0].duration_ms;
 			b = minf.tracks[1].duration_ms;
@@ -787,6 +794,7 @@ int main(void)
 		if (access(zpath, R_OK) != 0) {
 			printf("skip zelda2 NSF host check (file not present)\n");
 		} else {
+#ifndef _WIN32
 			pid_t pid = fork();
 			if (pid == 0) {
 				FILE *zf = fopen(zpath, "rb");
@@ -948,6 +956,9 @@ int main(void)
 			} else {
 				expect(0, "fork zelda2 child");
 			}
+#else
+			printf("skip zelda2 NSF host check (fork-based, POSIX only)\n");
+#endif
 		}
 	}
 	{
@@ -994,6 +1005,8 @@ int main(void)
 			snprintf(ccfg.len_cache_path, sizeof ccfg.len_cache_path, "%s", cf);
 			p = gc_player_open(nsf, nsf_n, "cache-fixture.nsf", NULL, 0, &ccfg);
 			expect(p != NULL, "open NSF with length cache path");
+			if (p)
+				gc_player_measure_untagged_tracks(p, NULL);
 			a = p ? gc_player_length_ms(p) : 0;
 			/* Drive deferred measure a few seconds so cache can store a result. */
 			if (p) {
@@ -1029,6 +1042,53 @@ int main(void)
 		expect(render_ok(p, "NSFE/last"), "render NSFE last track");
 		expect(gc_player_engine(p) == GC_ENG_NSFPLAY, "NSFE default NSFPlay");
 		gc_player_close(p);
+	}
+	/* Measure-on must not replace NSFe time chunks. */
+	{
+		gc_config ncfg = cfg;
+		ncfg.measure_untagged = 1;
+		ncfg.untagged_max_sec = 180;
+		p = gc_player_open(nsfe, nsfe_n, "fixture.nsfe", NULL, 0, &ncfg);
+		expect(p != NULL, "open NSFE with measure on");
+		if (p) {
+			gc_player_info(p, &inf);
+			expect(inf.tracks[0].duration_ms == 12000 &&
+			       inf.tracks[1].duration_ms == 8000 &&
+			       inf.tracks[2].duration_ms == 10000,
+			       "NSFe times are not remasured");
+			expect(strcmp(inf.length_src, "NSFe") == 0,
+			       "NSFe length source stays NSFe");
+			expect(gc_player_measure_untagged_tracks(p, NULL) == 0,
+			       "NSFe export does not run the calculator");
+			gc_player_close(p);
+		}
+	}
+	{
+		unsigned char *built = NULL;
+		size_t built_n = 0;
+		gc_info bin;
+		memset(&bin, 0, sizeof bin);
+		bin.track_count = 3;
+		bin.tracks[0].duration_ms = 12000;
+		bin.tracks[1].duration_ms = 8000;
+		bin.tracks[2].duration_ms = 10000;
+		snprintf(bin.game, sizeof bin.game, "Built NSFe");
+		expect(gc_nsfe_build(nsf, nsf_n, &bin, 0, &built, &built_n) &&
+		       built && built_n > 16,
+		       "build NSFe from NSF + times");
+		expect(built && gc_probe(built, built_n, "out.nsfe") == GC_FMT_NSFE,
+		       "built blob probes as NSFe");
+		p = built ? gc_player_open(built, built_n, "out.nsfe", NULL, 0, &cfg)
+		          : NULL;
+		expect(p != NULL, "open built NSFe");
+		if (p) {
+			gc_player_info(p, &inf);
+			expect(inf.tracks[0].duration_ms == 12000 &&
+			       inf.tracks[2].duration_ms == 10000,
+			       "built NSFe keeps written times");
+			gc_player_close(p);
+		}
+		free(built);
 	}
 
 	/* NSF2 version byte — still NSFPlay, still audio, no dummy TIME. */

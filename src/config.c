@@ -109,7 +109,7 @@ void gc_config_defaults(gc_config *c)
 	c->measure_untagged = 1;
 	c->untagged_max_sec = 600;
 	c->filter_hz = 210;
-	c->fatso_silence_ms = 1200;
+	c->fatso_silence_ms = 4000;
 	c->fatso_dmc_pop = 1;
 	c->fatso_n106_pop = 1;
 	c->fatso_fds_pop = 1;
@@ -125,10 +125,10 @@ void gc_config_defaults(gc_config *c)
 		c->chan_pan[i] = 0;
 		c->chan_level[i] = 1.0f;
 	}
-	c->chan_vol[2] = 124; /* triangle */
-	c->chan_level[2] = 124.0f / 255.0f;
-	c->chan_pan[0] = -19; /* square 1 */
-	c->chan_pan[1] = 19;  /* square 2 */
+	/* Triangle at full like pulse — NSFPlay/GME already apply APU mix curves.
+	   The old Tri=124 default made bass disappear under modern loudness. */
+	c->chan_pan[0] = -19; /* square 1 slight L */
+	c->chan_pan[1] = 19;  /* square 2 slight R */
 	c->trim_db[GC_FMT_KSS] = 6.0f;
 	c->trim_db[GC_FMT_GBS] = 3.0f;
 	c->trim_db[GC_FMT_GBR] = 3.0f;

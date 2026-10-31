@@ -1,4 +1,4 @@
-# xmp-gamemusic 1.0.12
+# xmp-gamemusic 1.0.13
 
 Native **32-bit** XMPlay input plugin for chip / console music.
 Display name **Game Music**. DLL `xmp-gamemusic.dll`.
@@ -10,7 +10,7 @@ of `in_nez.dll` or `in_notsofatso.dll`.
 Intended home: `Elrinth/xmplay_gamemusic_plugin`.
 
 Classic XMPlay is **32-bit only**. This DLL is PE32 i386.
-VERSIONINFO FILEVERSION is **1.0.12.0**; `PLUGIN_XMPVER` is **1001200**.
+VERSIONINFO FILEVERSION is **1.0.13.0**; `PLUGIN_XMPVER` is **1001300**.
 
 ## Install
 
@@ -67,6 +67,20 @@ an engine. Forcing GME on FM KSS will sound wrong — that is GME, not us.
 
 Forced stereo widen / reverb from old `xmp-gme` are **not** defaults.
 Stereo width default is **0**.
+
+## 1.0.13
+
+Merge of the local 1.0.2-based work with 1.0.3–1.0.12:
+- **Save NSF as NSFe** (XMPlay Save, or the "Game Music - Save NSF as NSFe" shortcut): writes an NSFe with per-track TIME. Untagged
+  tracks are measured at save time (confident lengths only, same rules as
+  deferred measure); `.nsfe` input keeps its own times.
+- PCM loop detector: 8-slice loudness signatures, run + contour matching and a
+  second-cycle check (Game Boy bars were taken as whole-song loops). Results
+  still pass the confident gate (loop ≥15s, SFX silence-end <15s).
+- NSF measure cross-checks APU hits under 45s with PCM (Batman title).
+- Length cache v4 (old v3 entries came from the previous detector).
+- Channel grid is "checkbox = on"; Decoders → Config opens the sheet as a popup.
+- VGMs with only YM2203/YM2608 (PC-98/PC-88, Famicom EPSM) are left to xmp-pc98.
 
 ## 1.0.12
 

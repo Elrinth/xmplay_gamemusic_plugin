@@ -3,7 +3,7 @@
 #   /usr/bin/make          # host tests + 32-bit DLL
 #   /usr/bin/make dll      # dist/xmp-gamemusic.dll
 #   /usr/bin/make test     # host engine/render checks
-#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.12.zip
+#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.13.zip
 #
 # If `make` is a wrapper, invoke GNU make explicitly.
 
@@ -16,13 +16,13 @@ OBJ  := $(DIST)/obj
 OBJW := $(DIST)/obj-i686
 
 I686_HOST := i686-w64-mingw32
-I686_CC   := $(I686_HOST)-gcc
+I686_CC   := $(I686_HOST)-gcc -std=gnu17 # GCC 15+ default C23 breaks lazyusf2 (typedef bool)
 I686_CXX  := $(I686_HOST)-g++
 I686_AR   := $(I686_HOST)-ar
 I686_WINDRES := $(I686_HOST)-windres
 
 JOBS ?= $(shell nproc 2>/dev/null || echo 2)
-CC  := gcc
+CC  := gcc -std=gnu17
 CXX := g++
 
 NEZ := $(TP)/nezplug
@@ -301,6 +301,7 @@ OUR_C = \
 	$(SRC)/player.c \
 	$(SRC)/measure.c \
 	$(SRC)/lencache.c \
+	$(SRC)/nsfe_write.c \
 	$(SRC)/vfs.c \
 	$(SRC)/psf_io.c \
 	$(SRC)/engines/nez_engine.c \
@@ -509,18 +510,18 @@ $(DIST)/xmp-gamemusic.dll: $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def $(W
 	  -o $@ $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def \
 	  $(WIN_LIBS) $(OBJW)/xmp-gamemusic.res \
 	  -Wl,--kill-at -Wl,--add-stdcall-alias \
-	  -luser32 -lgdi32 -lcomctl32 -lkernel32 -Wl,-s
+	  -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lkernel32 -Wl,-s
 	$(I686_HOST)-objdump -p $@ | grep -E 'dll name|XMPIN_GetInterface|file format' || true
 	-file $@ 2>/dev/null || true
 
 pack: dll
-	rm -f /workspace/xmp-gamemusic-1.0.12.zip
+	rm -f /workspace/xmp-gamemusic-1.0.13.zip
 	mkdir -p $(DIST)/pack
 	cp -f $(DIST)/xmp-gamemusic.dll $(ROOT)/README.md $(DIST)/pack/
-	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.12.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.12.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
+	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.13.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.13.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
 	rm -rf $(DIST)/pack
-	ls -l /workspace/xmp-gamemusic-1.0.12.zip
-	sha256sum /workspace/xmp-gamemusic-1.0.12.zip
+	ls -l /workspace/xmp-gamemusic-1.0.13.zip
+	sha256sum /workspace/xmp-gamemusic-1.0.13.zip
 
 clean:
 	rm -rf $(DIST)

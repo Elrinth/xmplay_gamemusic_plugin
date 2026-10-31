@@ -503,6 +503,8 @@ static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
 {
 	nsf_state *s = (nsf_state *)st;
 	int chunk, elapsed = 0, saved, ms = 0;
+	const int min_end_ms = 800;
+	const int min_loop_ms = 500;
 	if (!s || !s->player || !s->nsf || !s->config)
 		return 0;
 	if (cap_ms < 2000)

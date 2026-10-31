@@ -34,8 +34,8 @@
 #define IDC_MUTE0   1100
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,12,0
-PRODUCTVERSION 1,0,12,0
+FILEVERSION 1,0,13,0
+PRODUCTVERSION 1,0,13,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -48,12 +48,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Elrinth"
       VALUE "FileDescription", "XMPlay Game Music input plugin"
-      VALUE "FileVersion", "1.0.12"
+      VALUE "FileVersion", "1.0.13"
       VALUE "InternalName", "xmp-gamemusic"
       VALUE "LegalCopyright", "GPLv2+"
       VALUE "OriginalFilename", "xmp-gamemusic.dll"
       VALUE "ProductName", "xmp-gamemusic"
-      VALUE "ProductVersion", "1.0.12"
+      VALUE "ProductVersion", "1.0.13"
     END
   END
   BLOCK "VarFileInfo"
@@ -116,7 +116,7 @@ BEGIN
   CONTROL "GSF interpolation", IDC_GSF_INTERP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 164, 90, 12
   LTEXT "GSF loops", 2022, 104, 166, 44, 10
   EDITTEXT IDC_GSF_LOOPS, 150, 164, 24, 12, ES_NUMBER | WS_TABSTOP
-  LTEXT "Mute channels (same grid for every engine)", 2023, 8, 186, 200, 10
+  LTEXT "Channels (checkbox = on; same grid for every engine)", 2023, 8, 186, 200, 10
   CONTROL "1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 200, 22, 12
   CONTROL "2", 1101, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 32, 200, 22, 12
   CONTROL "3", 1102, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 56, 200, 22, 12
@@ -241,11 +241,11 @@ BEGIN
   LTEXT "GSF", -1, 132, 150, 24, 10
   COMBOBOX IDC_GSF_ENG, 158, 148, 80, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
   LTEXT "Auto + list per format. No forced stereo echo/reverb. Width 0 = off.", -1, 8, 170, 264, 16
-  CONTROL "Measure untagged song lengths (CPU-heavy; Open emulates each track)", IDC_MEASURE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 188, 264, 12
+  CONTROL "Measure untagged lengths while playing (NSFe save always measures)", IDC_MEASURE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 188, 264, 12
   LTEXT "Max untagged / scan cap", -1, 8, 206, 92, 10
   EDITTEXT IDC_UNTAGMAX, 104, 204, 32, 12, ES_NUMBER | WS_TABSTOP
   LTEXT "seconds (fallback if off or no loop)", -1, 140, 206, 132, 10
-  LTEXT "Decoders → Config and Options show every tab (defaults). File Info greys unused pages.", -1, 8, 222, 264, 18
+  LTEXT "Decoders → Config opens this sheet as a popup. File Info greys unused pages.", -1, 8, 222, 264, 18
 END
 
 IDD_TAB_NSF DIALOG 0, 0, 280, 250
@@ -280,7 +280,7 @@ BEGIN
   LTEXT "Region", -1, 152, 166, 32, 10
   COMBOBOX IDC_NSF_REGION, 186, 164, 72, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
   LTEXT "Fatso-only switches apply when NSF engine is NotSo Fatso. NSFPlay uses IRQ / N163 / region.", -1, 8, 184, 264, 20
-  CONTROL "Measure untagged song lengths (CPU-heavy; Open emulates each track)", IDC_MEASURE_NSF, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 206, 264, 12
+  CONTROL "Measure untagged lengths while playing (NSFe save always measures)", IDC_MEASURE_NSF, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 206, 264, 12
   LTEXT "Max untagged / scan cap", -1, 8, 224, 92, 10
   EDITTEXT IDC_UNTAGMAX_NSF, 104, 222, 32, 12, ES_NUMBER | WS_TABSTOP
   LTEXT "seconds (fallback if off or no loop)", -1, 140, 224, 132, 10
@@ -290,7 +290,7 @@ IDD_TAB_MIX DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "2A03 + FDS. Mute / vol 0–255 / pan −128…128. Defaults: Sq1 −19, Sq2 +19, Tri 124.", -1, 8, 4, 264, 20
+  LTEXT "2A03 + FDS. Checkbox = channel on. Vol 0–255 / pan −128…128. Defaults: all 255, Sq1 −19, Sq2 +19.", -1, 8, 4, 264, 20
   CONTROL "Sq1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 28, 36, 12
   EDITTEXT 1300, 46, 26, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1400, 74, 26, 26, 12, WS_TABSTOP
@@ -318,7 +318,7 @@ IDD_TAB_VRC6 DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "VRC6 — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "VRC6 — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "Pulse 0", 1106, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 24, 52, 12
   EDITTEXT 1306, 64, 22, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1406, 94, 22, 26, 12, WS_TABSTOP
@@ -334,7 +334,7 @@ IDD_TAB_MMC5 DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "MMC5 — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "MMC5 — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "Square 0", 1109, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 24, 56, 12
   EDITTEXT 1309, 68, 22, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1409, 98, 22, 26, 12, WS_TABSTOP
@@ -350,7 +350,7 @@ IDD_TAB_N163 DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "N163 — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "N163 — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "N163 multiplex (NSFPlay)", IDC_NSF_N163, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 20, 160, 12
   CONTROL "0", 1112, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 40, 28, 12
   EDITTEXT 1312, 38, 38, 26, 12, ES_NUMBER | WS_TABSTOP
@@ -382,7 +382,7 @@ IDD_TAB_VRC7 DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "VRC7 — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "VRC7 — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "0", 1120, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 24, 28, 12
   EDITTEXT 1320, 38, 22, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1420, 68, 22, 26, 12, WS_TABSTOP
@@ -407,7 +407,7 @@ IDD_TAB_5B DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "FME-07 / 5B — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "FME-07 / 5B — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "0", 1126, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 24, 28, 12
   EDITTEXT 1326, 38, 22, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1426, 68, 22, 26, 12, WS_TABSTOP
@@ -460,7 +460,7 @@ IDD_TAB_GB DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "Game Boy — mute / vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
+  LTEXT "Game Boy — checkbox = on; vol 0–255 / pan −128…128", -1, 8, 6, 264, 10
   CONTROL "Pulse 1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 24, 52, 12
   EDITTEXT 1300, 64, 22, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1400, 94, 22, 26, 12, WS_TABSTOP
@@ -477,7 +477,7 @@ BEGIN
   CONTROL "Optional GB high-pass (~90 Hz capacitor)", IDC_GBS_HPF, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 112, 220, 12
   LTEXT "Trim dB", -1, 8, 132, 36, 10
   EDITTEXT IDC_TRIMGBS, 48, 130, 28, 12, WS_TABSTOP
-  LTEXT "Same mute/vol/pan pattern as NSF. Applies while playing.", -1, 8, 152, 264, 20
+  LTEXT "Same on/vol/pan pattern as NSF. Applies while playing.", -1, 8, 152, 264, 20
 END
 
 IDD_TAB_KSS DIALOG 0, 0, 280, 220
@@ -499,14 +499,14 @@ BEGIN
   EDITTEXT 1403, 106, 78, 26, 12, WS_TABSTOP
   LTEXT "Master KSS trim dB (playlist loudness)", -1, 8, 104, 160, 10
   EDITTEXT IDC_TRIMKSS, 172, 102, 28, 12, WS_TABSTOP
-  LTEXT "Mute / vol 0–255 / pan −128…128. FM rows stay visible so OPLL/Y8950 KSS can be mixed.", -1, 8, 124, 264, 28
+  LTEXT "Checkbox = on; vol 0–255 / pan −128…128. FM rows stay visible for OPLL/Y8950 KSS.", -1, 8, 124, 264, 28
 END
 
 IDD_TAB_HES DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "HES / PC Engine — HuC6280 PSG + ADPCM. Mute / vol / pan.", -1, 8, 6, 264, 16
+  LTEXT "HES / PC Engine — HuC6280 PSG + ADPCM. Checkbox = on; vol / pan.", -1, 8, 6, 264, 16
   CONTROL "PSG 1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 28, 44, 12
   EDITTEXT 1300, 56, 26, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1400, 86, 26, 26, 12, WS_TABSTOP
@@ -536,7 +536,7 @@ IDD_TAB_AY DIALOG 0, 0, 280, 220
 STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
 FONT 8, "MS Shell Dlg"
 BEGIN
-  LTEXT "AY / CPC / SGC — AY-3-8910 or SN76489. Mute / vol / pan.", -1, 8, 6, 264, 16
+  LTEXT "AY / CPC / SGC — AY-3-8910 or SN76489. Checkbox = on; vol / pan.", -1, 8, 6, 264, 16
   CONTROL "Ch 1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 28, 40, 12
   EDITTEXT 1300, 52, 26, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1400, 82, 26, 26, 12, WS_TABSTOP
@@ -585,7 +585,7 @@ BEGIN
   CONTROL "8", 1107, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 140, 96, 28, 12
   EDITTEXT 1307, 170, 94, 26, 12, ES_NUMBER | WS_TABSTOP
   EDITTEXT 1407, 200, 94, 26, 12, WS_TABSTOP
-  LTEXT "Mute checkbox + vol 0–255 + pan −128…128. Stereo width stays 0 unless you set it on General.", -1, 8, 120, 264, 28
+  LTEXT "Checkbox = channel on; vol 0–255; pan −128…128. Stereo width stays 0 unless set on General.", -1, 8, 120, 264, 28
 END
 
 IDD_TAB_VGM DIALOG 0, 0, 280, 220
@@ -596,7 +596,7 @@ BEGIN
   LTEXT "Gain dB", -1, 8, 40, 36, 10
   EDITTEXT IDC_TRIMVGM, 48, 38, 28, 12, WS_TABSTOP
   LTEXT "Filter is on General (greyed when GME has none).", -1, 84, 40, 180, 10
-  LTEXT "GME voice mute (same mute checkbox as the mixer pattern)", -1, 8, 60, 250, 10
+  LTEXT "GME voices (checkbox = on, same as mixer pages)", -1, 8, 60, 250, 10
   CONTROL "1", 1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 76, 28, 12
   CONTROL "2", 1101, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 40, 76, 28, 12
   CONTROL "3", 1102, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 72, 76, 28, 12

@@ -20,6 +20,7 @@
 #include "config.h"
 #include "archive.h"
 #include "lencache.h"
+#include "nsfe_write.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <prsht.h>
 #endif
 
@@ -459,7 +461,8 @@ static int archive_holds_music(const unsigned char *data, size_t len, const char
 	if (fmt == GC_FMT_GZIP || fmt == GC_FMT_VGZ) {
 		if (gc_inflate_gzip(data, len, &raw, &raw_len) && raw) {
 			gc_format inner = gc_probe(raw, raw_len, filename);
-			ok = gc_format_claimed(inner) && inner != GC_FMT_ZIP && inner != GC_FMT_SEVENZ;
+			ok = gc_format_claimed(inner) && inner != GC_FMT_ZIP && inner != GC_FMT_SEVENZ &&
+			     !gc_vgm_is_opn_only(raw, raw_len);
 			free(raw);
 		}
 		return ok;
@@ -526,7 +529,7 @@ static void format_file_info(char *buf, size_t cap)
 	} else {
 		snprintf(buf, cap,
 		         "No file loaded.\r\n"
-		         "Decoders → Config (or Options → Configure…) opens every tab.\r\n"
+		         "Decoders → Config opens the Game Music settings popup.\r\n"
 		         "File Info hides pages that do not apply to the current file.");
 		return;
 	}
@@ -652,11 +655,13 @@ static void WINAPI gc_About(HWND win)
 	         "No forced stereo widen or reverb. Zip/7z + sibling .m3u in-process.\r\n"
 	         "Delete or disable xmp-gme.dll / in_nez.dll / in_notsofatso.dll.\r\n\r\n"
 	         "Config / File Info: one property sheet (General, NSF, NES mixer,\r\n"
-	         "VRC6/MMC5/N163/VRC7/FME-07, Game Boy, MSX/KSS, HES/PCE,\r\n"
-	         "AY/CPC/SGC, SPC, VGM, GSF, USF, File Info). Decoders → Config\r\n"
-	         "shows every tab. Plugin File Info / Options → File Info hide\r\n"
-	         "pages that do not apply to this file. Mixer is mute+vol+pan.\r\n"
-	         "Options pane: Configure… (full sheet). Resource 1000 is tiny.\r\n\r\n"
+	         "expansions, Game Boy, MSX/KSS, HES, AY/CPC/SGC, SPC, VGM, GSF,\r\n"
+	         "USF, File Info). Decoders → Config opens it as a popup dialog.\r\n"
+	         "File Info hides pages that do not apply. Mixer: checkbox=on,\r\n"
+	         "vol 0–255, pan −128…128.\r\n\r\n"
+	         "NSFe times are used as-is (no length scan). Write file to disk,\r\n"
+	         "or the \"Game Music - Save NSF as NSFe\" shortcut, writes an NSFe\r\n"
+	         "with measured track lengths from the current NSF.\r\n\r\n"
 	         "32-bit XMPlay only (PE32 i386). License: GPLv2+.");
 #ifdef _WIN32
 	MessageBoxA(win, buf, PLUGIN_NAME, MB_OK | MB_ICONINFORMATION);
@@ -804,7 +809,8 @@ static void fill_mixer_range(HWND h, const gc_config *c, int lo, int hi)
 	for (i = lo; i <= hi && i < GC_MAX_CHANNELS; ++i) {
 		if (!GetDlgItem(h, IDC_MUTE0 + i))
 			continue;
-		CheckDlgButton(h, IDC_MUTE0 + i, c->mute[i] ? BST_CHECKED : BST_UNCHECKED);
+		/* Checked = channel on (unmuted). */
+		CheckDlgButton(h, IDC_MUTE0 + i, c->mute[i] ? BST_UNCHECKED : BST_CHECKED);
 		set_int_item(h, 1300 + i, c->chan_vol[i]);
 		set_int_item(h, 1400 + i, c->chan_pan[i]);
 	}
@@ -816,7 +822,8 @@ static void read_mixer_range(HWND h, gc_config *c, int lo, int hi)
 	for (i = lo; i <= hi && i < GC_MAX_CHANNELS; ++i) {
 		if (!GetDlgItem(h, IDC_MUTE0 + i))
 			continue;
-		c->mute[i] = IsDlgButtonChecked(h, IDC_MUTE0 + i) ? 1 : 0;
+		/* Unchecked = muted. */
+		c->mute[i] = IsDlgButtonChecked(h, IDC_MUTE0 + i) ? 0 : 1;
 		c->chan_vol[i] = get_int_item(h, 1300 + i, c->chan_vol[i]);
 		if (c->chan_vol[i] < 0) c->chan_vol[i] = 0;
 		if (c->chan_vol[i] > 255) c->chan_vol[i] = 255;
@@ -1377,7 +1384,7 @@ static void fill_vgm(HWND h, const gc_config *c)
 	for (i = 0; i < 8; ++i) {
 		if (!GetDlgItem(h, IDC_MUTE0 + i))
 			continue;
-		CheckDlgButton(h, IDC_MUTE0 + i, c->mute[i] ? BST_CHECKED : BST_UNCHECKED);
+		CheckDlgButton(h, IDC_MUTE0 + i, c->mute[i] ? BST_UNCHECKED : BST_CHECKED);
 	}
 }
 
@@ -1392,7 +1399,7 @@ static void read_vgm(HWND h, gc_config *c)
 	for (i = 0; i < 8; ++i) {
 		if (!GetDlgItem(h, IDC_MUTE0 + i))
 			continue;
-		c->mute[i] = IsDlgButtonChecked(h, IDC_MUTE0 + i) ? 1 : 0;
+		c->mute[i] = IsDlgButtonChecked(h, IDC_MUTE0 + i) ? 0 : 1;
 	}
 }
 
@@ -1691,7 +1698,7 @@ static BOOL WINAPI gc_CheckFile(const char *filename, XMPFILE file)
 		return FALSE;
 	}
 	close_if_opened(file, opened);
-	if (gc_is_sap(data, len, filename)) {
+	if (gc_is_sap(data, len, filename) || gc_vgm_is_opn_only(data, len)) {
 		free(data);
 		return FALSE;
 	}
@@ -1878,7 +1885,7 @@ static void WINAPI gc_GetInfoText(char *format, char *length)
 	if (format) {
 		snprintf(tmp, sizeof tmp, "%s  %s  %d/%d",
 		         gc_format_name(gc_player_format(g_play)),
-		         gc_player_engine_name(g_play), t, n);
+		         PLUGIN_NAME, t, n);
 		sanitize_line(tmp);
 		bounded_copy(format, 256, tmp);
 	}
@@ -2031,6 +2038,175 @@ static DWORD WINAPI gc_Process(float *buf, DWORD count)
 	return (DWORD)got * 2u;
 }
 
+static int xmp_user_cancel(void)
+{
+	return xmpfmisc && xmpfmisc->CheckCancel && xmpfmisc->CheckCancel() ? 1 : 0;
+}
+
+static void suggest_nsfe_path(const char *src, char *dst, size_t cap)
+{
+	char *slash, *dot;
+	size_t n;
+	if (!dst || cap < 8)
+		return;
+	dst[0] = '\0';
+	if (src && src[0])
+		bounded_copy(dst, cap, src);
+	slash = strrchr(dst, '\\');
+	if (!slash)
+		slash = strrchr(dst, '/');
+	dot = strrchr(dst, '.');
+	if (dot && (!slash || dot > slash))
+		*dot = '\0';
+	n = strlen(dst);
+	if (n + 6 >= cap)
+		return;
+	memcpy(dst + n, ".nsfe", 6);
+}
+
+static int write_bytes(const char *path, const unsigned char *data, size_t n)
+{
+	FILE *f;
+	size_t w;
+	if (!path || !path[0] || !data || n < 1)
+		return 0;
+	f = fopen(path, "wb");
+	if (!f)
+		return 0;
+	w = fwrite(data, 1, n, f);
+	fclose(f);
+	return w == n;
+}
+
+static int save_nsfe_from_data(const unsigned char *data, size_t len,
+                               const char *src_name, const char *dest)
+{
+	gc_format fmt;
+	gc_player *pl;
+	gc_info inf;
+	unsigned char *out = NULL;
+	size_t out_n = 0;
+	int ok;
+
+	if (!data || !dest || !dest[0])
+		return 0;
+	fmt = gc_probe(data, len, src_name);
+	if (fmt != GC_FMT_NSF && fmt != GC_FMT_NSFE && fmt != GC_FMT_NEZ)
+		return write_bytes(dest, data, len);
+	if (xmpfmisc && xmpfmisc->ShowBubble)
+		xmpfmisc->ShowBubble("Measuring NSF tracks for NSFe…", 3000);
+	pl = open_from(src_name, (unsigned char *)data, len);
+	if (!pl)
+		return 0;
+	gc_player_measure_untagged_tracks(pl, xmp_user_cancel);
+	gc_player_info(pl, &inf);
+	gc_player_close(pl);
+	ok = gc_nsfe_build(data, len, &inf, g_cfg.fade_ms, &out, &out_n);
+	if (!ok || !out)
+		return 0;
+	ok = write_bytes(dest, out, out_n);
+	free(out);
+	if (ok && xmpfmisc && xmpfmisc->ShowBubble)
+		xmpfmisc->ShowBubble("Saved NSFe with track lengths.", 2500);
+	return ok;
+}
+
+static const char *current_track_path(char **owned)
+{
+	const char *tag = NULL;
+	if (owned)
+		*owned = NULL;
+	if (xmpfmisc && xmpfmisc->GetTag)
+		tag = xmpfmisc->GetTag(TAG_FILENAME);
+	if (tag && tag[0]) {
+		if (owned)
+			*owned = (char *)tag;
+		return tag;
+	}
+	if (tag && xmpfmisc && xmpfmisc->Free)
+		xmpfmisc->Free((void *)tag);
+	return g_name_hint[0] ? g_name_hint : NULL;
+}
+
+static BOOL WINAPI gc_WriteFile(const char *filename)
+{
+	char *owned = NULL;
+	const char *src;
+	XMPFILE file;
+	unsigned char *data = NULL;
+	size_t len = 0;
+	int ok = 0;
+
+	if (!filename || !filename[0] || !xmpffile || !xmpffile->Open)
+		return FALSE;
+	src = current_track_path(&owned);
+	if (!src || !src[0]) {
+		if (owned && xmpfmisc && xmpfmisc->Free)
+			xmpfmisc->Free(owned);
+		return FALSE;
+	}
+	file = xmpffile->Open(src);
+	if (!file) {
+		if (owned && xmpfmisc && xmpfmisc->Free)
+			xmpfmisc->Free(owned);
+		return FALSE;
+	}
+	ok = slurp_xmpfile(file, &data, &len);
+	xmpffile->Close(file);
+	if (ok)
+		ok = save_nsfe_from_data(data, len, src, filename);
+	free(data);
+	if (owned && xmpfmisc && xmpfmisc->Free)
+		xmpfmisc->Free(owned);
+	return ok ? TRUE : FALSE;
+}
+
+#ifdef _WIN32
+static void WINAPI shortcut_save_nsfe(void)
+{
+	char *owned = NULL;
+	const char *src = current_track_path(&owned);
+	char suggest[GC_MAX_PATH], dest[GC_MAX_PATH];
+	wchar_t wfile[MAX_PATH];
+	OPENFILENAMEW ofn;
+	HWND parent;
+
+	if (!src || !src[0]) {
+		if (xmpfmisc && xmpfmisc->ErrorMessage)
+			xmpfmisc->ErrorMessage("Open an NSF first.", PLUGIN_NAME);
+		if (owned && xmpfmisc && xmpfmisc->Free)
+			xmpfmisc->Free(owned);
+		return;
+	}
+	suggest_nsfe_path(src, suggest, sizeof suggest);
+	memset(wfile, 0, sizeof wfile);
+	Utf2Uni(suggest, -1, wfile, MAX_PATH);
+	memset(&ofn, 0, sizeof ofn);
+	ofn.lStructSize = sizeof ofn;
+	parent = NULL;
+	if (xmpfmisc) {
+		if (xmpfmisc->GetPopupParent)
+			parent = xmpfmisc->GetPopupParent();
+		if (!parent && xmpfmisc->GetWindow)
+			parent = xmpfmisc->GetWindow();
+	}
+	ofn.hwndOwner = parent;
+	ofn.lpstrFilter = L"NSFe (*.nsfe)\0*.nsfe\0All files\0*.*\0";
+	ofn.lpstrFile = wfile;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.lpstrDefExt = L"nsfe";
+	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+	if (GetSaveFileNameW(&ofn)) {
+		dest[0] = '\0';
+		WideCharToMultiByte(CP_UTF8, 0, wfile, -1, dest, (int)sizeof dest, NULL, NULL);
+		if (dest[0])
+			gc_WriteFile(dest);
+	}
+	if (owned && xmpfmisc && xmpfmisc->Free)
+		xmpfmisc->Free(owned);
+}
+#endif
+
 static DWORD WINAPI gc_GetSubSongs(float *length)
 {
 	int n, i, sum = 0;
@@ -2054,7 +2230,9 @@ static const char g_exts[] =
 	"gsf/minigsf/usf/miniusf/zip/gz/7z";
 
 static XMPIN g_xmpin = {
-	XMPIN_FLAG_CONFIG | XMPIN_FLAG_OPTIONS,
+	/* Config() opens a modal property sheet. No Options page — that only
+	   showed a near-invisible Configure… button inside XMPlay's list. */
+	XMPIN_FLAG_CONFIG,
 	PLUGIN_NAME " " PLUGIN_VERSION,
 	g_exts,
 	gc_About,
@@ -2073,7 +2251,7 @@ static XMPIN g_xmpin = {
 	gc_GetGranularity,
 	NULL,
 	gc_Process,
-	NULL,
+	gc_WriteFile,
 	NULL,
 	gc_GetSubSongs,
 	NULL,
@@ -2082,11 +2260,7 @@ static XMPIN g_xmpin = {
 	NULL, NULL, NULL, NULL, NULL, NULL, NULL,
 	NULL,
 	NULL,
-#ifdef _WIN32
-	OptionsProc
-#else
-	NULL
-#endif
+	NULL /* no Options DLGPROC */
 };
 
 static XMPIN *WINAPI xmpin_get_interface_impl(DWORD face, InterfaceProc faceproc)
@@ -2103,6 +2277,16 @@ static XMPIN *WINAPI xmpin_get_interface_impl(DWORD face, InterfaceProc faceproc
 	if (!xmpfmisc->Alloc || !xmpffile->Read)
 		return NULL;
 	ensure_cfg();
+#ifdef _WIN32
+	if (xmpfmisc->RegisterShortcut) {
+		XMPSHORTCUT cut;
+		memset(&cut, 0, sizeof cut);
+		cut.id = 0x474D0131; /* GM 0x131 — unique >= 0x10000 */
+		cut.text = "Game Music - Save NSF as NSFe";
+		cut.proc = shortcut_save_nsfe;
+		xmpfmisc->RegisterShortcut(&cut);
+	}
+#endif
 	(void)PLUGIN_XMPVER;
 	return &g_xmpin;
 }

@@ -42,6 +42,23 @@ int gc_is_sap(const unsigned char *data, size_t len, const char *filename)
 	return 0;
 }
 
+int gc_vgm_is_opn_only(const unsigned char *data, size_t len)
+{
+	size_t end;
+	if (!data || len < 0x4C || memcmp(data, "Vgm ", 4) != 0)
+		return 0;
+	if (le32(data + 8) < 0x151)
+		return 0;
+	end = le32(data + 0x34) ? 0x34 + (size_t)le32(data + 0x34) : 0x40;
+	if (end < 0x4C)
+		return 0;
+	if (!(le32(data + 0x44) & 0x3FFFFFFF) && !(le32(data + 0x48) & 0x3FFFFFFF))
+		return 0;
+	/* SN76489, YM2413, YM2612: what gme's Vgm_Emu can play. */
+	return !(le32(data + 0x0C) & 0x3FFFFFFF) && !(le32(data + 0x10) & 0x3FFFFFFF) &&
+	       !(le32(data + 0x2C) & 0x3FFFFFFF);
+}
+
 int gc_is_psf_lib(const char *filename)
 {
 	return ext_is(filename, ".gsflib") || ext_is(filename, ".usflib");
