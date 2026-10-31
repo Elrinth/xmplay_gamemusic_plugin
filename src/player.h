@@ -30,6 +30,8 @@ int gc_player_rate(const gc_player *p);
 int gc_player_voices(gc_player *p);
 const char *gc_player_voice_name(gc_player *p, int i);
 void gc_player_apply_mute(gc_player *p, const gc_config *cfg);
+/* Measure remaining untagged chip tracks (NSF export). 0 if NSFe / none. */
+int gc_player_measure_untagged_tracks(gc_player *p, int (*should_cancel)(void));
 
 #ifdef __cplusplus
 }

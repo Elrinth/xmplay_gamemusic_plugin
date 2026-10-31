@@ -28,7 +28,14 @@ struct gc_player {
 	int heard_audio;
 	int silent_frames;
 	unsigned char track_tagged[GC_MAX_TRACKS];
+	unsigned char track_measured[GC_MAX_TRACKS]; /* scan or cache hit; not fallback */
 	int untagged_fallback_ms;
+	int measure_untagged;
+	int measure_cap_ms;
+	char len_cache_path[512];
+	char cache_key[512];
+	uint64_t cache_size;
+	int64_t cache_mtime;
 };
 
 static const gc_eng_ops *ops_for(gc_engine e)
@@ -125,6 +132,18 @@ static int dedup_engines(gc_engine *list, int n)
 	return w;
 }
 
+static int file_has_embedded_nsfe_times(const gc_player *p)
+{
+	if (!p)
+		return 0;
+	/* .nsfe (and NSF2 with a time chunk) already store per-track TIME. */
+	if (p->format == GC_FMT_NSFE)
+		return 1;
+	if (p->info.length_src[0] && strcmp(p->info.length_src, "NSFe") == 0)
+		return 1;
+	return 0;
+}
+
 static int chip_needs_default_play(gc_format fmt)
 {
 	switch (fmt) {
@@ -165,17 +184,26 @@ static int default_chip_play_ms(const gc_config *cfg, const gc_track_info *tr)
 	return gc_config_untagged_fallback_ms(cfg);
 }
 
-static int measure_one_track(gc_player *p, const gc_config *cfg, int track0)
+static int measure_one_track(gc_player *p, int track0)
 {
-	int cap = gc_config_untagged_cap_ms(cfg);
-	int fade = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
-	int ms = 0;
+	int cap = p->measure_cap_ms > 0 ? p->measure_cap_ms : GC_DEFAULT_PLAY_MS;
+	int fade = p->fade_ms;
+	int ms = 0, pcm = 0;
 	if (fade < 0)
 		fade = 0;
 	if (p->ops && p->ops->measure_ms)
 		ms = p->ops->measure_ms(p->eng, track0, cap, fade);
-	if (ms <= 0)
-		ms = gc_measure_pcm_ms(p->ops, p->eng, track0, p->rate, cap, fade);
+	/* Cross-check short APU hits with PCM. A 10s register match can look
+	   like a full loop (Batman title was 25s; the song loop is ~37s). */
+	if (ms <= 0 || ms < 45000)
+		pcm = gc_measure_pcm_ms(p->ops, p->eng, track0, p->rate, cap, fade);
+	if (pcm > 0 && (ms <= 0 || pcm > ms + 2000))
+		ms = pcm;
+	else if (ms <= 0)
+		ms = pcm;
+	/* Refuse still-implausible shorts; caller keeps untagged-max + silence. */
+	if (ms > 0 && ms < 4000 && fade >= 1000)
+		ms = 0;
 	if (ms <= 0)
 		return 0;
 	if (ms > GC_CAP_MS)
@@ -185,40 +213,40 @@ static int measure_one_track(gc_player *p, const gc_config *cfg, int track0)
 	return ms;
 }
 
+/* Tags / length cache / untagged-max only. Do not emulate here — a GBS
+   PCM scan of the start track froze XMPlay on "Opening...". */
 static void apply_chip_defaults(gc_player *p, const gc_config *cfg, const gc_len_rec *cache)
 {
-	int i, fade, did_measure = 0, used_fallback = 0, saved;
+	int i, did_measure = 0, saved;
 	if (!p || !chip_needs_default_play(p->format))
 		return;
-	fade = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
-	if (fade < 0)
-		fade = 0;
 	saved = p->track;
+	p->measure_untagged = cfg && cfg->measure_untagged ? 1 : 0;
+	if (file_has_embedded_nsfe_times(p))
+		p->measure_untagged = 0;
+	p->measure_cap_ms = gc_config_untagged_cap_ms(cfg);
+	p->untagged_fallback_ms = gc_config_untagged_fallback_ms(cfg);
 	for (i = 0; i < p->info.track_count && i < GC_MAX_TRACKS; ++i) {
 		int ms = p->info.tracks[i].duration_ms;
 		if (gc_is_dummy_length_ms(ms))
 			ms = 0;
 		if (ms > 0) {
 			p->track_tagged[i] = 1;
+			p->track_measured[i] = 0;
 			p->info.tracks[i].duration_ms = ms;
 			continue;
 		}
 		p->track_tagged[i] = 0;
+		p->track_measured[i] = 0;
 		if (cache && i < cache->track_count && cache->duration_ms[i] > 0 &&
 		    !gc_is_dummy_length_ms(cache->duration_ms[i])) {
 			p->info.tracks[i].duration_ms = cache->duration_ms[i];
+			p->track_measured[i] = 1;
 			did_measure = 1;
 			continue;
 		}
-		if (cfg && cfg->measure_untagged) {
-			ms = measure_one_track(p, cfg, i);
-			if (ms > 0) {
-				p->info.tracks[i].duration_ms = ms;
-				did_measure = 1;
-				continue;
-			}
-			used_fallback = 1;
-		}
+		/* Never scan here. A 180s PCM measure froze Open on GBS.
+		   Cache hit, tags, or untagged-max only. Export remasures. */
 		p->info.tracks[i].duration_ms = default_chip_play_ms(cfg, &p->info.tracks[i]);
 	}
 	if (p->ops && p->ops->set_track)
@@ -227,17 +255,75 @@ static void apply_chip_defaults(gc_player *p, const gc_config *cfg, const gc_len
 	p->length_ms = p->info.tracks[p->track].duration_ms;
 	if (p->length_ms > 0)
 		p->cap_frames = (int)((int64_t)p->length_ms * p->rate / 1000);
-	p->untagged_fallback_ms = gc_config_untagged_fallback_ms(cfg);
 	if (p->track_tagged[p->track]) {
 		if (!p->info.length_src[0] || !strcmp(p->info.length_src, "unknown"))
 			snprintf(p->info.length_src, sizeof p->info.length_src, "embedded/tag");
-	} else if (did_measure && p->length_ms != gc_config_untagged_fallback_ms(cfg)) {
+	} else if (p->track_measured[p->track] && did_measure) {
 		snprintf(p->info.length_src, sizeof p->info.length_src, "measured");
 	} else {
 		snprintf(p->info.length_src, sizeof p->info.length_src, "untagged-max");
 	}
-	(void)fade;
-	(void)used_fallback;
+}
+
+static void cache_put_resolved(gc_player *p, const gc_len_rec *prior)
+{
+	gc_len_rec rec;
+	int i, n;
+	if (!p || !p->len_cache_path[0] || !p->cache_key[0])
+		return;
+	if (!chip_needs_default_play(p->format))
+		return;
+	gc_len_rec_from_info(&rec, &p->info);
+	n = rec.track_count;
+	if (n > GC_MAX_TRACKS)
+		n = GC_MAX_TRACKS;
+	for (i = 0; i < n; ++i) {
+		if (p->track_tagged[i] || p->track_measured[i])
+			continue;
+		/* Keep a prior real measurement; never cache raw fallbacks. */
+		if (prior && i < prior->track_count && prior->duration_ms[i] > 0 &&
+		    !gc_is_dummy_length_ms(prior->duration_ms[i]))
+			rec.duration_ms[i] = prior->duration_ms[i];
+		else
+			rec.duration_ms[i] = 0;
+	}
+	gc_len_cache_put(p->len_cache_path, p->cache_key, p->cache_size, p->cache_mtime, &rec);
+}
+
+int gc_player_measure_untagged_tracks(gc_player *p, int (*should_cancel)(void))
+{
+	int i, saved, n = 0;
+	if (!p || file_has_embedded_nsfe_times(p))
+		return 0;
+	if (!chip_needs_default_play(p->format))
+		return 0;
+	saved = p->track;
+	for (i = 0; i < p->info.track_count && i < GC_MAX_TRACKS; ++i) {
+		int ms;
+		if (should_cancel && should_cancel())
+			break;
+		if (p->track_tagged[i] || p->track_measured[i])
+			continue;
+		ms = measure_one_track(p, i);
+		if (ms <= 0)
+			continue;
+		p->info.tracks[i].duration_ms = ms;
+		p->track_measured[i] = 1;
+		n++;
+	}
+	if (p->ops && p->ops->set_track)
+		p->ops->set_track(p->eng, saved);
+	p->track = saved;
+	if (n) {
+		if (saved >= 0 && saved < GC_MAX_TRACKS && p->track_measured[saved]) {
+			p->length_ms = p->info.tracks[saved].duration_ms;
+			if (p->length_ms > 0)
+				p->cap_frames = (int)((int64_t)p->length_ms * p->rate / 1000);
+			snprintf(p->info.length_src, sizeof p->info.length_src, "measured");
+		}
+		cache_put_resolved(p, NULL);
+	}
+	return n;
 }
 
 static void reset_silence_state(gc_player *p)
@@ -460,21 +546,22 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		snprintf(p->info.length_src, sizeof p->info.length_src, "M3U");
 	}
 	{
-		gc_len_rec cached, rec;
+		gc_len_rec cached;
 		int have_cache = 0;
 		const char *key = filename && filename[0] ? filename : music_name;
 		uint64_t sz = gc_file_size(filename);
 		int64_t mt = gc_file_mtime(filename);
 		if (sz == 0)
 			sz = (uint64_t)len;
-		if (local.len_cache_path[0] && key && key[0])
+		if (local.len_cache_path[0] && key && key[0]) {
+			strncpy(p->len_cache_path, local.len_cache_path, sizeof p->len_cache_path - 1);
+			strncpy(p->cache_key, key, sizeof p->cache_key - 1);
+			p->cache_size = sz;
+			p->cache_mtime = mt;
 			have_cache = gc_len_cache_get(local.len_cache_path, key, sz, mt, &cached);
-		apply_chip_defaults(p, &local, have_cache ? &cached : NULL);
-		if (local.len_cache_path[0] && key && key[0] &&
-		    chip_needs_default_play(p->format)) {
-			gc_len_rec_from_info(&rec, &p->info);
-			gc_len_cache_put(local.len_cache_path, key, sz, mt, &rec);
 		}
+		apply_chip_defaults(p, &local, have_cache ? &cached : NULL);
+		cache_put_resolved(p, have_cache ? &cached : NULL);
 	}
 	if (p->length_ms > 0 && !p->info.length_src[0])
 		snprintf(p->info.length_src, sizeof p->info.length_src, "embedded/tag");
@@ -577,9 +664,11 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 	if (got <= 0)
 		return 0;
 	/* Never promote silence-detect / AUTO_STOP into advertised TIME.
-	   Tagged lengths and measured / untagged-max TIME are already set. */
+	   Tagged / measured TIME is already set — do not cut mid-song on a
+	   quiet gap. Untagged-max still uses silence to end one-shots early. */
 	if (p->silence_ms > 0 &&
-	    !(p->protect_tagged && p->track < GC_MAX_TRACKS && p->track_tagged[p->track])) {
+	    !(p->protect_tagged && p->track < GC_MAX_TRACKS &&
+	      (p->track_tagged[p->track] || p->track_measured[p->track]))) {
 		int i, keep = got;
 		float thr = 1.5e-3f;
 		for (i = 0; i < got; ++i) {

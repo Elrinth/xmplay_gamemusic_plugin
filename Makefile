@@ -301,6 +301,7 @@ OUR_C = \
 	$(SRC)/player.c \
 	$(SRC)/measure.c \
 	$(SRC)/lencache.c \
+	$(SRC)/nsfe_write.c \
 	$(SRC)/vfs.c \
 	$(SRC)/psf_io.c \
 	$(SRC)/engines/nez_engine.c \
@@ -509,7 +510,7 @@ $(DIST)/xmp-gamemusic.dll: $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def $(W
 	  -o $@ $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def \
 	  $(WIN_LIBS) $(OBJW)/xmp-gamemusic.res \
 	  -Wl,--kill-at -Wl,--add-stdcall-alias \
-	  -luser32 -lgdi32 -lcomctl32 -lkernel32 -Wl,-s
+	  -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lkernel32 -Wl,-s
 	$(I686_HOST)-objdump -p $@ | grep -E 'dll name|XMPIN_GetInterface|file format' || true
 	file $@
 

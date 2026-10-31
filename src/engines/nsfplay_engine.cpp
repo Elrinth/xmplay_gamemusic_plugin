@@ -288,11 +288,16 @@ static void nsf_measure_restore(nsf_state *s, int track)
 }
 
 /* NSFPlay APU-write loop detector (AUTO_DETECT / IsLooped). One-shot:
-   LOOP_NUM=1 so GetLength is intro + one loop when a loop is found. */
+   LOOP_NUM=1 so GetLength is intro + one loop when a loop is found.
+   Early APU matches (INIT / short motifs) are common false positives —
+   reject short hits so PCM silence/loop measure can take over (Batman
+   Game Over / Ending were cached at ~5.5s from end≈2.5s+fade). */
 static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
 {
 	nsf_state *s = (nsf_state *)st;
 	int chunk, elapsed = 0, saved, ms = 0;
+	const int min_end_ms = 800;
+	const int min_loop_ms = 500;
 	if (!s || !s->player || !s->nsf || !s->config)
 		return 0;
 	if (cap_ms < 2000)
@@ -300,9 +305,15 @@ static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
 	saved = s->track;
 	(*s->config)["AUTO_DETECT"] = 1;
 	(*s->config)["AUTO_STOP"] = 0;
-	(*s->config)["DETECT_TIME"] = 10000;
-	(*s->config)["DETECT_INT"] = 1000;
-	(*s->config)["DETECT_ALT"] = 0;
+	/* NSFPlay defaults: 30s match / 5s interval. A 10s window locks onto
+	   repeating phrases (Batman title was 22s+fade instead of ~37s). */
+	if (cap_ms >= 45000) {
+		(*s->config)["DETECT_TIME"] = 30000;
+		(*s->config)["DETECT_INT"] = 5000;
+	} else {
+		(*s->config)["DETECT_TIME"] = 10000;
+		(*s->config)["DETECT_INT"] = 1000;
+	}
 	(*s->config)["PLAY_TIME"] = cap_ms + 60000;
 	(*s->config)["FADE_TIME"] = 0;
 	(*s->config)["LOOP_NUM"] = 1;
@@ -328,10 +339,9 @@ static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
 		{
 			int end = s->nsf->time_in_ms;
 			int loop = s->nsf->loop_in_ms;
-			if (loop >= 500 && end >= 800)
+			if (loop >= min_loop_ms && end >= min_end_ms)
 				ms = end + (fade_ms > 0 ? fade_ms : 0);
-			else if (end >= 400 && loop <= 0)
-				ms = end + (fade_ms > 0 ? fade_ms : 400);
+			/* Untrusted short / empty-loop hits → 0 (PCM fallback). */
 		}
 		break;
 	}

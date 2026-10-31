@@ -30,7 +30,7 @@ typedef struct gc_config {
 	int filter_mode;       /* 0 none, 1 hipass, 2 lopass, 3 prepass */
 	int filter_hz;
 	int use_tag_length;    /* prefer M3U / NSFe / PSF length */
-	int measure_untagged;  /* default on: one-loop / song-end scan */
+	int measure_untagged;  /* NSFe export only; Open/switch never scan */
 	int untagged_max_sec;  /* fallback + measure scan cap; default 180 */
 	int fatso_pal;
 	int fatso_silence_ms;
