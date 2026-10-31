@@ -455,7 +455,8 @@ static int archive_holds_music(const unsigned char *data, size_t len, const char
 	if (fmt == GC_FMT_GZIP || fmt == GC_FMT_VGZ) {
 		if (gc_inflate_gzip(data, len, &raw, &raw_len) && raw) {
 			gc_format inner = gc_probe(raw, raw_len, filename);
-			ok = gc_format_claimed(inner) && inner != GC_FMT_ZIP && inner != GC_FMT_SEVENZ;
+			ok = gc_format_claimed(inner) && inner != GC_FMT_ZIP && inner != GC_FMT_SEVENZ &&
+			     !gc_vgm_is_opn_only(raw, raw_len);
 			free(raw);
 		}
 		return ok;
@@ -1687,7 +1688,7 @@ static BOOL WINAPI gc_CheckFile(const char *filename, XMPFILE file)
 		return FALSE;
 	}
 	close_if_opened(file, opened);
-	if (gc_is_sap(data, len, filename)) {
+	if (gc_is_sap(data, len, filename) || gc_vgm_is_opn_only(data, len)) {
 		free(data);
 		return FALSE;
 	}
