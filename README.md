@@ -1,4 +1,29 @@
-# xmp-gamemusic 1.0.13
+# xmp-gamemusic 1.0.15
+
+## Nintendo DS 2SF / MINI2SF playback (1.0.15)
+
+Native Nintendo DS **2SF / MINI2SF** playback via kode54's **VIO2SF**
+(DeSmuME sound emulation library + existing `psflib`). Supports both
+modern ROM-overlay sets and legacy `SAVE`-chunk (`DeSmuME Savestate File` v8)
+sets without crashing, plus sibling `.2sflib` files in the same folder or
+zip/7z archive. Disable or remove `in_vio2sf.dll` / `in_vio2sfu.dll` so
+XMPlay routes `.2sf`/`.mini2sf` to `xmp-gamemusic.dll`.
+
+## Mapper 666 playback (1.0.14)
+
+MorningDaw's single-song NSF2 files can include an optional `m666`
+chunk. Game Music renders the two wavetable voices, envelopes, FM,
+echo, DMC2 and drum transients alongside the selected NSF engine.
+Choose NSFPlay for these files. All extra samples are embedded.
+No companion file is needed. Ordinary NSFs bypass the extra mixer.
+
+The version 1 chunk starts with six unsigned 32-bit little-endian
+values giving version, nominal tick rate, total ticks, loop tick,
+bass bank size and event count. A loop tick equal to the total means
+stop. Two signed 256-byte waves, 768 bytes of drum data and the bass
+bank precede the events. Each event gives the 32-bit PLAY tick,
+the low byte of a Mapper 666 register in $41CA–$41EC and its value.
+The first PLAY tick is zero. Timing follows the NSF header.
 
 Native **32-bit** XMPlay input plugin for chip / console music.
 Display name **Game Music**. DLL `xmp-gamemusic.dll`.
@@ -10,7 +35,7 @@ of `in_nez.dll` or `in_notsofatso.dll`.
 Intended home: `Elrinth/xmplay_gamemusic_plugin`.
 
 Classic XMPlay is **32-bit only**. This DLL is PE32 i386.
-VERSIONINFO FILEVERSION is **1.0.13.0**; `PLUGIN_XMPVER` is **1001300**.
+VERSIONINFO FILEVERSION is **1.0.15.0**; `PLUGIN_XMPVER` is **1001500**.
 
 ## Install
 
@@ -18,19 +43,19 @@ Copy `xmp-gamemusic.dll` next to `xmplay.exe` (or into XMPlay's plugin
 folder) and restart XMPlay.
 
 **Delete or disable `xmp-gme.dll`, `in_nez.dll`, `in_notsofatso.dll`,
-`in_gsf.dll`, and `in_usf.dll` to avoid fights.** Keep **`xmp-pokey`**
-for **`.sap`**. This plugin never claims SAP.
+`in_gsf.dll`, `in_usf.dll`, and `in_vio2sf.dll` to avoid fights.** Keep
+**`xmp-pokey`** for **`.sap`**. This plugin never claims SAP.
 
 ZXTune also claims GBS / NSF / KSS / AY. We still claim those — disable
-overlapping plugins yourself. We also claim **GSF / MINIGSF** and
-**USF / MINIUSF**. We do not claim other xSF (PSF / SSF / DSF / 2SF).
+overlapping plugins yourself. We also claim **GSF / MINIGSF**,
+**USF / MINIUSF**, and **2SF / MINI2SF**. We do not claim other xSF (PSF / SSF / DSF).
 
 Config is written to `xmp-gamemusic.ini` next to the DLL.
 
 ## Formats claimed (CheckFile + GetFormat)
 
 AY, GBS, GBR, GYM, HES, KSS, NSF, NSFE, NEZ, NSZ, NSD, RSN, SGC, SPC,
-VGM, VGZ, CPC, GSF, MINIGSF, USF, MINIUSF.
+VGM, VGZ, CPC, GSF, MINIGSF, USF, MINIUSF, 2SF, MINI2SF.
 
 Also opens **zip** / **7z** / **gz** when they hold those formats, and
 reads a **sibling `.m3u`** inside the archive (foobar GME method: we open
@@ -44,7 +69,7 @@ sibling `.m3u`. If you want 7z+m3u+gbs, let this plugin see the `.7z`.
 
 - **`.sap`** — keep `xmp-pokey` (ASAP). GME SAP is compiled out.
 - TFMX / hip, Furnace / DMF, OpenMPT, SNDH / sc68, Future Composer
-- Other xSF: PSF / SSF / DSF / 2SF (GSF and USF **are** claimed)
+- Other xSF: PSF / SSF / DSF (GSF, USF, and 2SF **are** claimed)
 - N64 / PS1 except USF
 
 ## Default engines (override in Config)
@@ -60,6 +85,7 @@ sibling `.m3u`. If you want 7z+m3u+gbs, let this plugin see the `.7z`.
 | SPC, VGM, VGZ, GYM, RSN | **GME only** | Current libgme 0.6.6, Nuked YM2612 (not MAME). |
 | GSF / MINIGSF | **VIOGSF** | kode54 VBA-M **library** (https://github.com/kode54/viogsf). Same idea as foo_input_gsf: a real emulator lib + **psflib**, not a wrap of the 2004 `in_gsf.dll` binary. Sibling `.gsflib` in the same folder or the same zip/7z (Josh W / GSF Central). PSF tags: title, artist, length, fade. Length tags already include **2 loops**; Config `gsf_loops` scales that. Fade tag **0** = natural ending, no extra fade. Interpolation on (Config off switch). **Highly Advanced** 0.11 C core is an optional fallback (CaitSith2 / Zoopd; source, not the Winamp DLL). foobar `foo_input_gsf` 3.x uses libmgba (`mgba` `gsfplayer` branch) — that tree is a full mGBA emulator and is not vendored here. **Not GNOME libgsf.** |
 | USF / MINIUSF | **lazyusf2** | kode54 Mupen64plus-based ([lazyusf2](https://gitlab.com/kode54/lazyusf2) + same [psflib](https://gitlab.com/kode54/psflib) as GSF). Sibling `.usflib` in the same folder or the same zip/7z — **not** a playlist / CheckFile item (same pattern as `.gsflib`). PSF tags: title, artist, length, fade. Length tag is used as-is (sets often already include **2** loops). Fade tag **0** = natural ending. HLE RSP gfx is always on so Display Lists fire DP interrupts (Mario Kart 64 re-rip, Yoshi's Story). HLE audio default on (Systems tab). Interpreter (i386 dynarec not required). Decode on the process thread; seek is reset + fast-forward. **Not** a wrap of 64th Note / `in_usf.dll`. Format: [HCS](https://hcs64.com/usf/) / Adam Gashlin; core: kode54. |
+| 2SF / MINI2SF | **VIO2SF** | kode54 DeSmuME-based ([vio2sf](https://bitbucket.org/losnoco/vio2sf) + same [psflib](https://gitlab.com/kode54/psflib) as GSF/USF). Sibling `.2sflib` in the same folder or zip/7z — **not** a playlist / CheckFile item. Supports both modern ROM-overlay sets and legacy `SAVE`-state 2SFs. PSF tags: title, artist, game, 2sfby, length, fade, `_frames`, `_clockdown`, `_vio2sf_*`. 16-channel SPU mute + SPU interpolation (None/BLEP/Linear/BLAM/Cubic/Sinc) on the 2SF tab. Lazy core boot keeps playlist scanning instant. **Not** a wrap of `in_vio2sf.dll`. |
 
 If the chosen/default engine fails CheckFile/init, the next engine that
 claims that format is tried (soft fallback). Config can still **force**
@@ -252,6 +278,8 @@ TIME.
   path when `_lib` is set
 - **USF** — HLE audio (default on), loops/fade. File Info shows
   **usflib**. No fake voice grid
+- **2SF** — SPU interpolation (None/BLEP/Linear/BLAM/Cubic/Sinc), 16 SPU
+  channel mute checkboxes. File Info shows **2sflib** and ripper (`2sfby`)
 - **File Info** — title/artist/ripper/copyright, engine, track x/y,
   length source, NSF load/init/play + banks + chip bits, GSF/USF lib
   path. Config / Options / plugin File Info are the same property
@@ -283,7 +311,7 @@ NSFPlay (Brad Smith / Brezza; permissive / unnamed) — Brad's notice is
 kept. NEZplug++ cores used here are public domain (Mamiya / RuRuRu /
 OffGao) after dropping `kss_conv`. miniz is Unlicense. LZMA SDK 7z
 decoder is public domain (Igor Pavlov). psflib is MIT (kode54).
-VIOGSF / VBA-M (default GSF library) and lazyusf2 are GPLv2. Highly
+VIOGSF / VBA-M (default GSF library), VIO2SF / DeSmuME (2SF library), and lazyusf2 are GPLv2. Highly
 Advanced 0.11 (CaitSith2 and Zoopd; Audacious/playgsf ports GPLv2) is
 an optional GSF fallback. USF: HCS / Adam Gashlin (64th Note format);
 kode54 (lazyusf2).

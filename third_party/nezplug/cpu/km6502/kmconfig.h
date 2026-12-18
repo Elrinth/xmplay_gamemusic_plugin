@@ -55,7 +55,11 @@ typedef unsigned char Ubyte;			/* unsigned 8bit integer for table */
 #define Inline __inline__
 #endif
 #define CCall
+#if defined(__MINGW32__) && !defined(_WIN64)
+#define FastCall __fastcall
+#else
 #define FastCall /* __attribute__((regparm(2))) */
+#endif
 #define RTO16(w) ((Uword)((w) & 0xFFFF))	/* Round to 16bit integer */
 #define RTO8(w) ((Uword)((w) & 0xFF))		/* Round to  8bit integer */
 #else

@@ -10,7 +10,12 @@
 #include <string.h>
 #include <stdio.h>
 
+void *m666_open(const unsigned char *, size_t, int);
+void m666_free(void *);
+void m666_seek(void *, int);
+void m666_mix(void *, float *, int);
 struct gc_player {
+    void *m666;
 	const gc_eng_ops *ops;
 	gc_eng_state *eng;
 	gc_format format;
@@ -52,6 +57,7 @@ static const gc_eng_ops *ops_for(gc_engine e)
 	case GC_ENG_GSF: return gc_eng_gsf();
 	case GC_ENG_USF: return gc_eng_usf();
 	case GC_ENG_HA: return gc_eng_ha();
+	case GC_ENG_2SF: return gc_eng_2sf();
 	default: return NULL;
 	}
 }
@@ -109,6 +115,10 @@ static void fallback_list(gc_format fmt, gc_engine forced, gc_engine *out, int *
 	case GC_FMT_USF:
 	case GC_FMT_MINIUSF:
 		out[i++] = GC_ENG_USF;
+		break;
+	case GC_FMT_2SF:
+	case GC_FMT_MINI2SF:
+		out[i++] = GC_ENG_2SF;
 		break;
 	default:
 		out[i++] = GC_ENG_NEZ;
@@ -649,6 +659,8 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		memcpy(local.vfs_uri, "tune.minigsf", 13);
 	} else if (fmt == GC_FMT_USF || fmt == GC_FMT_MINIUSF) {
 		memcpy(local.vfs_uri, "tune.miniusf", 13);
+	} else if (fmt == GC_FMT_2SF || fmt == GC_FMT_MINI2SF) {
+		memcpy(local.vfs_uri, "tune.mini2sf", 13);
 	}
 	if (!gc_vfs_find(&vfs, local.vfs_uri[0] ? local.vfs_uri : "tune.bin")) {
 		unsigned char *copy = (unsigned char *)malloc(use_len);
@@ -676,6 +688,7 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		gc_vfs_free(&vfs);
 		return NULL;
 	}
+	p->m666 = fmt == GC_FMT_NSF ? m666_open(use, use_len, p->rate) : NULL;
 	if (have_m3u) {
 		if (!local.use_tag_length) {
 			int i;
@@ -730,6 +743,7 @@ void gc_player_close(gc_player *p)
 {
 	if (!p)
 		return;
+	m666_free(p->m666);
 	if (p->ops && p->ops->close)
 		p->ops->close(p->eng);
 	free(p);
@@ -752,6 +766,7 @@ int gc_player_set_track(gc_player *p, int track0)
 	if (p->ops->set_track(p->eng, track0) != 0)
 		return -1;
 	p->track = track0;
+	m666_seek(p->m666,0);
 	p->frames_played = 0;
 	reset_silence_state(p);
 	if (p->info.length_src[0] && !strcmp(p->info.length_src, "PSF tag"))
@@ -836,6 +851,7 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 			return 0;
 		}
 	}
+	m666_mix(p->m666, stereo, got);
 	/* Live silence-cut: OFF for NSF family (always — deferred lengths), and
 	   OFF for any untagged chip placeholder / pending measure. Deferred
 	   measure owns SFX silence-ends (live SetLength in 1.0.10). Never EOF early. */
@@ -919,6 +935,7 @@ int gc_player_seek_ms(gc_player *p, int ms)
 	r = p->ops->seek_ms(p->eng, ms);
 	if (r < 0)
 		return -1;
+	m666_seek(p->m666, ms);
 	p->frames_played = (int)((int64_t)ms * p->rate / 1000);
 	reset_silence_state(p);
 	return r;

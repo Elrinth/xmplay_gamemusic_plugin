@@ -3,7 +3,7 @@
 #   /usr/bin/make          # host tests + 32-bit DLL
 #   /usr/bin/make dll      # dist/xmp-gamemusic.dll
 #   /usr/bin/make test     # host engine/render checks
-#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.13.zip
+#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.15.zip
 #
 # If `make` is a wrapper, invoke GNU make explicitly.
 
@@ -19,7 +19,8 @@ I686_HOST := i686-w64-mingw32
 I686_CC   := $(I686_HOST)-gcc -std=gnu17 # GCC 15+ default C23 breaks lazyusf2 (typedef bool)
 I686_CXX  := $(I686_HOST)-g++
 I686_AR   := $(I686_HOST)-ar
-I686_WINDRES := $(I686_HOST)-windres
+I686_WINDRES := $(if $(shell command -v $(I686_HOST)-windres 2>/dev/null),$(I686_HOST)-windres,windres)
+I686_OBJDUMP := $(if $(shell command -v $(I686_HOST)-objdump 2>/dev/null),$(I686_HOST)-objdump,objdump)
 
 JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 CC  := gcc -std=gnu17
@@ -32,6 +33,7 @@ FAT := $(TP)/fatso
 LZ7 := $(TP)/lzma7z
 PSF := $(TP)/psflib
 VIO := $(TP)/viogsf
+VIO2 := $(TP)/vio2sf
 USF := $(TP)/lazyusf2
 HA  := $(TP)/highly_advanced
 
@@ -56,6 +58,8 @@ CXXFLAGS_FAT = $(CFLAGS_COM) -std=c++14 -D__forceinline=inline \
 	-include $(FAT)/compat/fatso_minmax.h -I$(FAT)/compat
 CFLAGS_FAT = $(CFLAGS_COM) -I$(FAT)/compat -include $(FAT)/compat/fatso_minmax.h
 CXXFLAGS_PLUG = $(CFLAGS_COM) -std=c++14
+CFLAGS_VIO2 = -O2 -msse -fno-strict-aliasing -fcommon -DNDEBUG $(CFLAGS_WARN) -I$(VIO2)
+CXXFLAGS_VIO2 = $(CFLAGS_VIO2) -std=c++14
 
 NEZ_SRCS = \
 	$(NEZ)/format/nezplug.c \
@@ -222,6 +226,25 @@ VIO_SRCS = \
 	$(VIO)/vbam/gba/GBA-arm.cpp \
 	$(VIO)/vbam/gba/bios.cpp
 
+VIO2_C_SRCS = \
+	$(VIO2)/FIFO.c \
+	$(VIO2)/GPU.c \
+	$(VIO2)/MMU.c \
+	$(VIO2)/NDSSystem.c \
+	$(VIO2)/arm_instructions.c \
+	$(VIO2)/armcpu.c \
+	$(VIO2)/barray.c \
+	$(VIO2)/bios.c \
+	$(VIO2)/cp15.c \
+	$(VIO2)/isqrt.c \
+	$(VIO2)/matrix.c \
+	$(VIO2)/mc.c \
+	$(VIO2)/resampler.c \
+	$(VIO2)/state.c \
+	$(VIO2)/thumb_instructions.c
+
+VIO2_CXX_SRCS = $(VIO2)/SPU.cpp
+
 HA_SRCS = \
 	$(HA)/VBA/bios.cpp \
 	$(HA)/VBA/Sound.cpp \
@@ -308,11 +331,13 @@ OUR_C = \
 	$(SRC)/sevenz.c
 
 OUR_CXX = \
+	$(SRC)/m666.cpp \
 	$(SRC)/engines/gme_engine.cpp \
 	$(SRC)/engines/nsfplay_engine.cpp \
 	$(SRC)/engines/fatso_engine.cpp \
 	$(SRC)/engines/gsf_engine.cpp \
-	$(SRC)/engines/usf_engine.cpp
+	$(SRC)/engines/usf_engine.cpp \
+	$(SRC)/engines/twosf_engine.cpp
 
 NEZ_L = $(patsubst $(NEZ)/%.c,$(OBJ)/nez/%.o,$(NEZ_SRCS))
 GME_L = $(patsubst $(GME)/%.cpp,$(OBJ)/gme/%.o,$(GME_SRCS))
@@ -326,6 +351,8 @@ OURX_L = $(patsubst $(SRC)/%.cpp,$(OBJ)/src/%.o,$(OUR_CXX))
 LZ7_L = $(patsubst $(LZ7)/%.c,$(OBJ)/lz7/%.o,$(LZ7_SRCS))
 PSF_L = $(patsubst $(PSF)/%.c,$(OBJ)/psf/%.o,$(PSF_SRCS))
 VIO_L = $(patsubst $(VIO)/%.cpp,$(OBJ)/vio/%.o,$(VIO_SRCS))
+VIO2C_L = $(patsubst $(VIO2)/%.c,$(OBJ)/vio2/%.o,$(VIO2_C_SRCS))
+VIO2X_L = $(patsubst $(VIO2)/%.cpp,$(OBJ)/vio2/%.o,$(VIO2_CXX_SRCS))
 USF_L = $(patsubst $(USF)/%.c,$(OBJ)/usf/%.o,$(USF_SRCS))
 HA_L = $(patsubst $(HA)/%.cpp,$(OBJ)/ha/%.o,$(HA_SRCS))
 HA_GBA_L = $(OBJ)/ha/VBA/GBA.o
@@ -343,6 +370,8 @@ OURX_W = $(patsubst $(SRC)/%.cpp,$(OBJW)/src/%.o,$(OUR_CXX))
 LZ7_W = $(patsubst $(LZ7)/%.c,$(OBJW)/lz7/%.o,$(LZ7_SRCS))
 PSF_W = $(patsubst $(PSF)/%.c,$(OBJW)/psf/%.o,$(PSF_SRCS))
 VIO_W = $(patsubst $(VIO)/%.cpp,$(OBJW)/vio/%.o,$(VIO_SRCS))
+VIO2C_W = $(patsubst $(VIO2)/%.c,$(OBJW)/vio2/%.o,$(VIO2_C_SRCS))
+VIO2X_W = $(patsubst $(VIO2)/%.cpp,$(OBJW)/vio2/%.o,$(VIO2_CXX_SRCS))
 USF_W = $(patsubst $(USF)/%.c,$(OBJW)/usf/%.o,$(USF_SRCS))
 USFZ_W = $(patsubst $(TP)/%.c,$(OBJW)/usfz/%.o,$(USF_ZLIB_SRCS))
 HA_W = $(patsubst $(HA)/%.cpp,$(OBJW)/ha/%.o,$(HA_SRCS))
@@ -350,8 +379,8 @@ HA_GBA_W = $(OBJW)/ha/VBA/GBA.o
 HAENG_W = $(patsubst $(SRC)/engines/%.cpp,$(OBJW)/haeng/%.o,$(HA_ENG_SRCS))
 
 # Fatso is MSVC-era and needs a real Windows.h; host tests fall back without it.
-HOST_LIBS = $(NEZ_L) $(GME_L) $(GMEC_L) $(NSF_L) $(NSFC_L) $(LZ7_L) $(PSF_L) $(VIO_L) $(USF_L) $(HA_L) $(HA_GBA_L) $(HAENG_L) $(OURC_L) $(OURX_L)
-WIN_LIBS  = $(NEZ_W) $(GME_W) $(GMEC_W) $(NSF_W) $(NSFC_W) $(FAT_W) $(FATC_W) $(LZ7_W) $(PSF_W) $(VIO_W) $(USF_W) $(USFZ_W) $(HA_W) $(HA_GBA_W) $(HAENG_W) $(OURC_W) $(OURX_W)
+HOST_LIBS = $(NEZ_L) $(GME_L) $(GMEC_L) $(NSF_L) $(NSFC_L) $(LZ7_L) $(PSF_L) $(VIO_L) $(VIO2C_L) $(VIO2X_L) $(USF_L) $(HA_L) $(HA_GBA_L) $(HAENG_L) $(OURC_L) $(OURX_L)
+WIN_LIBS  = $(NEZ_W) $(GME_W) $(GMEC_W) $(NSF_W) $(NSFC_W) $(FAT_W) $(FATC_W) $(LZ7_W) $(PSF_W) $(VIO_W) $(VIO2C_W) $(VIO2X_W) $(USF_W) $(USFZ_W) $(HA_W) $(HA_GBA_W) $(HAENG_W) $(OURC_W) $(OURX_W)
 
 .PHONY: all dll test pack clean
 
@@ -402,6 +431,14 @@ $(OBJ)/vio/%.o: $(VIO)/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CFLAGS_COM) -std=c++14 -fPIC -c -o $@ $<
 
+$(OBJ)/vio2/%.o: $(VIO2)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_VIO2) -fPIC -c -o $@ $<
+
+$(OBJ)/vio2/%.o: $(VIO2)/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS_VIO2) -fPIC -c -o $@ $<
+
 $(OBJ)/usf/%.o: $(USF)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COM) -fPIC -I$(USF) -c -o $@ $<
@@ -414,15 +451,19 @@ $(OBJ)/ha/VBA/GBA.o: $(HA)/VBA/GBA.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_HA) -O1 -fPIC -c -o $@ $<
 
-$(OBJ)/haeng/%.o: $(SRC)/engines/%.cpp
+$(OBJ)/haeng/%.o: $(SRC)/engines/%.cpp $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_HA) -fPIC -c -o $@ $<
 
-$(OBJ)/src/%.o: $(SRC)/%.c $(SRC)/gamechip.h
+$(OBJ)/src/%.o: $(SRC)/%.c $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_COM) -fPIC -c -o $@ $<
 
-$(OBJ)/src/%.o: $(SRC)/%.cpp $(SRC)/gamechip.h
+$(OBJ)/src/engines/twosf_engine.o: $(SRC)/engines/twosf_engine.cpp $(SRC)/gamechip.h $(SRC)/config.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS_PLUG) -I$(TP)/miniz_zlib -fPIC -c -o $@ $<
+
+$(OBJ)/src/%.o: $(SRC)/%.cpp $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS_PLUG) -fPIC -c -o $@ $<
 
@@ -466,6 +507,14 @@ $(OBJW)/vio/%.o: $(VIO)/%.cpp
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CFLAGS_COM) -std=c++14 -DWIN32 -D_WIN32 -c -o $@ $<
 
+$(OBJW)/vio2/%.o: $(VIO2)/%.c
+	@mkdir -p $(dir $@)
+	$(I686_CC) $(CFLAGS_VIO2) -DWIN32 -D_WIN32 -c -o $@ $<
+
+$(OBJW)/vio2/%.o: $(VIO2)/%.cpp
+	@mkdir -p $(dir $@)
+	$(I686_CXX) $(CXXFLAGS_VIO2) -DWIN32 -D_WIN32 -c -o $@ $<
+
 $(OBJW)/usf/%.o: $(USF)/%.c
 	@mkdir -p $(dir $@)
 	$(I686_CC) $(CFLAGS_COM) -DWIN32 -D_WIN32 -I$(USF) -I$(TP)/usf_zlib -c -o $@ $<
@@ -482,17 +531,29 @@ $(OBJW)/ha/VBA/GBA.o: $(HA)/VBA/GBA.cpp
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CXXFLAGS_HA) -O1 -DWIN32 -D_WIN32 -c -o $@ $<
 
-$(OBJW)/haeng/%.o: $(SRC)/engines/%.cpp
+$(OBJW)/haeng/%.o: $(SRC)/engines/%.cpp $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CXXFLAGS_HA) -DWIN32 -D_WIN32 -c -o $@ $<
 
-$(OBJW)/src/%.o: $(SRC)/%.c $(SRC)/gamechip.h
+$(OBJW)/src/%.o: $(SRC)/%.c $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(I686_CC) $(CFLAGS_COM) -DWIN32 -D_WIN32 -c -o $@ $<
 
-$(OBJW)/src/%.o: $(SRC)/%.cpp $(SRC)/gamechip.h
+$(OBJW)/src/engines/twosf_engine.o: $(SRC)/engines/twosf_engine.cpp $(SRC)/gamechip.h $(SRC)/config.h
+	@mkdir -p $(dir $@)
+	$(I686_CXX) $(CXXFLAGS_PLUG) -I$(TP)/miniz_zlib -DWIN32 -D_WIN32 -c -o $@ $<
+
+$(OBJW)/src/%.o: $(SRC)/%.cpp $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CXXFLAGS_PLUG) -DWIN32 -D_WIN32 -c -o $@ $<
+
+$(DIST)/test666.exe: $(ROOT)/tests/test_m666.cpp $(WIN_LIBS)
+	mkdir -p $(DIST)
+	$(I686_CXX) -O2 -std=c++14 -static -I$(INC) $(INCS_COM) -o $@ $< $(WIN_LIBS) -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lkernel32
+
+$(DIST)/test_render.exe: $(ROOT)/tests/test_render.c $(WIN_LIBS)
+	mkdir -p $(DIST)
+	$(I686_CXX) -O2 -std=c++14 -static -I$(INC) $(INCS_COM) -DWIN32 -D_WIN32 -o $@ $(ROOT)/tests/test_render.c $(WIN_LIBS) -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lkernel32
 
 $(DIST)/test_render: $(ROOT)/tests/test_render.c $(HOST_LIBS)
 	mkdir -p $(DIST)
@@ -511,17 +572,17 @@ $(DIST)/xmp-gamemusic.dll: $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def $(W
 	  $(WIN_LIBS) $(OBJW)/xmp-gamemusic.res \
 	  -Wl,--kill-at -Wl,--add-stdcall-alias \
 	  -luser32 -lgdi32 -lcomctl32 -lcomdlg32 -lkernel32 -Wl,-s
-	$(I686_HOST)-objdump -p $@ | grep -E 'dll name|XMPIN_GetInterface|file format' || true
+	$(I686_OBJDUMP) -p $@ | grep -E 'dll name|DLL Name|XMPIN_GetInterface|file format' || true
 	-file $@ 2>/dev/null || true
 
 pack: dll
-	rm -f /workspace/xmp-gamemusic-1.0.13.zip
+	rm -f /workspace/xmp-gamemusic-1.0.15.zip
 	mkdir -p $(DIST)/pack
 	cp -f $(DIST)/xmp-gamemusic.dll $(ROOT)/README.md $(DIST)/pack/
-	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.13.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.13.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
+	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.15.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.15.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
 	rm -rf $(DIST)/pack
-	ls -l /workspace/xmp-gamemusic-1.0.13.zip
-	sha256sum /workspace/xmp-gamemusic-1.0.13.zip
+	ls -l /workspace/xmp-gamemusic-1.0.15.zip
+	sha256sum /workspace/xmp-gamemusic-1.0.15.zip
 
 clean:
 	rm -rf $(DIST)

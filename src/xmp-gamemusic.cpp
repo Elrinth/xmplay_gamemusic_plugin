@@ -91,6 +91,7 @@
 #define IDD_TAB_N163 216
 #define IDD_TAB_VRC7 217
 #define IDD_TAB_5B 218
+#define IDD_TAB_2SF 219
 #define IDC_FILTER 1030
 #define IDC_MONO 1031
 #define IDC_USELEN 1032
@@ -112,6 +113,7 @@
 #define IDC_GBS_INT 1060
 #define IDC_SPC_INT 1061
 #define IDC_GBS_HPF 1062
+#define IDC_2SF_INT 1063
 #define IDC_TRIMVGM 1036
 #define IDC_INFOBOX 1070
 #define IDC_MEASURE 1071
@@ -577,7 +579,9 @@ static void format_file_info(char *buf, size_t cap)
 	if (inf.lib_path[0]) {
 		snprintf(line, sizeof line, "%s: %s",
 		         (inf.format == GC_FMT_USF || inf.format == GC_FMT_MINIUSF)
-		             ? "usflib" : "gsflib",
+		             ? "usflib"
+		             : (inf.format == GC_FMT_2SF || inf.format == GC_FMT_MINI2SF)
+		                 ? "2sflib" : "gsflib",
 		         inf.lib_path);
 		append_line(buf, cap, line);
 	} else if (inf.lib_name[0]) {
@@ -648,15 +652,17 @@ static void WINAPI gc_About(HWND win)
 	         "  Highly Advanced 0.11 C core — optional GSF fallback (not in_gsf.dll)\r\n"
 	         "  lazyusf2 (kode54) — USF / MINIUSF + sibling .usflib\r\n"
 	         "    HLE RSP gfx (DP interrupt). Not 64th Note / in_usf.dll.\r\n"
-	         "    USF format: HCS / Adam Gashlin.\r\n\r\n"
+	         "    USF format: HCS / Adam Gashlin.\r\n"
+	         "  VIO2SF (kode54 / DeSmuME) — 2SF / MINI2SF + sibling .2sflib\r\n"
+	         "    Modern ROM-overlay and legacy SAVE-state 2SF. Not in_vio2sf.dll.\r\n\r\n"
 	         "Does NOT claim .sap (keep xmp-pokey). No TFMX, Furnace,\r\n"
-	         "OpenMPT, SNDH, or other xSF (PSF/SSF/DSF/2SF). ZXTune also claims\r\n"
+	         "OpenMPT, SNDH, or other xSF (PSF/SSF/DSF). ZXTune also claims\r\n"
 	         "GBS/NSF/KSS/AY.\r\n"
 	         "No forced stereo widen or reverb. Zip/7z + sibling .m3u in-process.\r\n"
 	         "Delete or disable xmp-gme.dll / in_nez.dll / in_notsofatso.dll.\r\n\r\n"
 	         "Config / File Info: one property sheet (General, NSF, NES mixer,\r\n"
 	         "expansions, Game Boy, MSX/KSS, HES, AY/CPC/SGC, SPC, VGM, GSF,\r\n"
-	         "USF, File Info). Decoders → Config opens it as a popup dialog.\r\n"
+	         "USF, 2SF, File Info). Decoders → Config opens it as a popup dialog.\r\n"
 	         "File Info hides pages that do not apply. Mixer: checkbox=on,\r\n"
 	         "vol 0–255, pan −128…128.\r\n\r\n"
 	         "NSFe times are used as-is (no length scan). Write file to disk,\r\n"
@@ -1422,6 +1428,42 @@ static void read_usf_page(HWND h, gc_config *c)
 		c->fade_ms = get_int_item(h, IDC_FADE, c->fade_ms);
 }
 
+static void fill_2sf_page(HWND h, const gc_config *c)
+{
+	const char *modes[] = { "None (ZOH)", "BLEP", "Linear", "BLAM", "Cubic", "Sinc" };
+	HWND cb = GetDlgItem(h, IDC_2SF_INT);
+	int i, sel;
+	if (cb) {
+		SendMessageA(cb, CB_RESETCONTENT, 0, 0);
+		for (i = 0; i < 6; ++i)
+			SendMessageA(cb, CB_ADDSTRING, 0, (LPARAM)modes[i]);
+		sel = c->twosf_interpolation;
+		if (sel < 0) sel = 0;
+		if (sel > 5) sel = 5;
+		SendMessageA(cb, CB_SETCURSEL, (WPARAM)sel, 0);
+	}
+	for (i = 0; i < 16; ++i) {
+		if (!GetDlgItem(h, IDC_MUTE0 + i))
+			continue;
+		CheckDlgButton(h, IDC_MUTE0 + i, c->mute[i] ? BST_UNCHECKED : BST_CHECKED);
+	}
+}
+
+static void read_2sf_page(HWND h, gc_config *c)
+{
+	int i;
+	if (GetDlgItem(h, IDC_2SF_INT)) {
+		int sel = (int)SendMessageA(GetDlgItem(h, IDC_2SF_INT), CB_GETCURSEL, 0, 0);
+		if (sel >= 0 && sel <= 5)
+			c->twosf_interpolation = sel;
+	}
+	for (i = 0; i < 16; ++i) {
+		if (!GetDlgItem(h, IDC_MUTE0 + i))
+			continue;
+		c->mute[i] = IsDlgButtonChecked(h, IDC_MUTE0 + i) ? 0 : 1;
+	}
+}
+
 static INT_PTR live_mix_tab(HWND h, UINT m, WPARAM w, LPARAM l, int lo, int hi,
                             void (*fill)(HWND, const gc_config *),
                             void (*readfn)(HWND, gc_config *))
@@ -1505,6 +1547,10 @@ static INT_PTR CALLBACK TabUsfProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
 	return live_mix_tab(h, m, w, l, 0, 0, fill_usf_page, read_usf_page);
 }
+static INT_PTR CALLBACK Tab2sfProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	return live_mix_tab(h, m, w, l, 0, 15, fill_2sf_page, read_2sf_page);
+}
 
 static INT_PTR CALLBACK TabInfoProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -1522,7 +1568,7 @@ static INT_PTR CALLBACK TabInfoProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 enum {
 	P_GEN = 0, P_NSF, P_NES, P_VRC6, P_MMC5, P_N163, P_VRC7, P_5B,
-	P_GB, P_KSS, P_HES, P_AY, P_SPC, P_VGM, P_GSF, P_USF, P_INFO
+	P_GB, P_KSS, P_HES, P_AY, P_SPC, P_VGM, P_GSF, P_USF, P_2SF, P_INFO
 };
 
 static int tab_wanted(int fileinfo, int kind)
@@ -1568,6 +1614,8 @@ static int tab_wanted(int fileinfo, int kind)
 		return f == GC_FMT_GSF || f == GC_FMT_MINIGSF;
 	case P_USF:
 		return f == GC_FMT_USF || f == GC_FMT_MINIUSF;
+	case P_2SF:
+		return f == GC_FMT_2SF || f == GC_FMT_MINI2SF;
 	default:
 		return 1;
 	}
@@ -1575,7 +1623,7 @@ static int tab_wanted(int fileinfo, int kind)
 
 static int gc_open_sheet(HWND parent, int fileinfo)
 {
-	PROPSHEETPAGEA psp[20];
+	PROPSHEETPAGEA psp[24];
 	PROPSHEETHEADERA psh;
 	INITCOMMONCONTROLSEX icc;
 	int i, n = 0, info_at = 0;
@@ -1601,6 +1649,7 @@ static int gc_open_sheet(HWND parent, int fileinfo)
 		{ "VGM / GYM", IDD_TAB_VGM, TabVgmProc, P_VGM },
 		{ "GSF", IDD_TAB_GSF, TabGsfProc, P_GSF },
 		{ "USF", IDD_TAB_USF, TabUsfProc, P_USF },
+		{ "2SF", IDD_TAB_2SF, Tab2sfProc, P_2SF },
 		{ "File Info", IDD_TAB_INFO, TabInfoProc, P_INFO }
 	};
 	if (!g_hinst)
@@ -1941,7 +1990,9 @@ static void WINAPI gc_GetGeneralInfo(char *buf)
 	if (inf.lib_path[0])
 		write_kv(&p, end,
 		         (inf.format == GC_FMT_USF || inf.format == GC_FMT_MINIUSF)
-		             ? "usflib" : "gsflib",
+		             ? "usflib"
+		             : (inf.format == GC_FMT_2SF || inf.format == GC_FMT_MINI2SF)
+		                 ? "2sflib" : "gsflib",
 		         inf.lib_path);
 	else if (inf.lib_name[0])
 		write_kv(&p, end, "Library", inf.lib_name);
@@ -2227,7 +2278,7 @@ static DWORD WINAPI gc_GetSubSongs(float *length)
 static const char g_exts[] =
 	"Game Music\0"
 	"ay/gbs/gbr/gym/hes/kss/nsf/nsfe/nez/nsz/nsd/rsn/sgc/spc/vgm/vgz/cpc/"
-	"gsf/minigsf/usf/miniusf/zip/gz/7z";
+	"gsf/minigsf/usf/miniusf/2sf/mini2sf/zip/gz/7z";
 
 static XMPIN g_xmpin = {
 	/* Config() opens a modal property sheet. No Options page — that only

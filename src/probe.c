@@ -61,7 +61,8 @@ int gc_vgm_is_opn_only(const unsigned char *data, size_t len)
 
 int gc_is_psf_lib(const char *filename)
 {
-	return ext_is(filename, ".gsflib") || ext_is(filename, ".usflib");
+	return ext_is(filename, ".gsflib") || ext_is(filename, ".usflib") ||
+	       ext_is(filename, ".2sflib");
 }
 
 gc_format gc_probe(const unsigned char *data, size_t len, const char *filename)
@@ -117,6 +118,8 @@ gc_format gc_probe(const unsigned char *data, size_t len, const char *filename)
 				return ext_is(filename, ".minigsf") ? GC_FMT_MINIGSF : GC_FMT_GSF;
 			if (data[3] == 0x21)
 				return ext_is(filename, ".miniusf") ? GC_FMT_MINIUSF : GC_FMT_USF;
+			if (data[3] == 0x24)
+				return ext_is(filename, ".mini2sf") ? GC_FMT_MINI2SF : GC_FMT_2SF;
 		}
 		(void)le32;
 	}
@@ -142,6 +145,8 @@ gc_format gc_probe(const unsigned char *data, size_t len, const char *filename)
 	if (ext_is(filename, ".minigsf")) return GC_FMT_MINIGSF;
 	if (ext_is(filename, ".usf")) return GC_FMT_USF;
 	if (ext_is(filename, ".miniusf")) return GC_FMT_MINIUSF;
+	if (ext_is(filename, ".2sf")) return GC_FMT_2SF;
+	if (ext_is(filename, ".mini2sf")) return GC_FMT_MINI2SF;
 	if (ext_is(filename, ".zip")) return GC_FMT_ZIP;
 	if (ext_is(filename, ".7z")) return GC_FMT_SEVENZ;
 	if (ext_is(filename, ".gz")) return GC_FMT_GZIP;
@@ -172,6 +177,8 @@ int gc_format_claimed(gc_format fmt)
 	case GC_FMT_MINIGSF:
 	case GC_FMT_USF:
 	case GC_FMT_MINIUSF:
+	case GC_FMT_2SF:
+	case GC_FMT_MINI2SF:
 	case GC_FMT_ZIP:
 	case GC_FMT_SEVENZ:
 	case GC_FMT_GZIP:
@@ -205,6 +212,8 @@ const char *gc_format_name(gc_format fmt)
 	case GC_FMT_MINIGSF: return "MINIGSF";
 	case GC_FMT_USF: return "USF";
 	case GC_FMT_MINIUSF: return "MINIUSF";
+	case GC_FMT_2SF: return "2SF";
+	case GC_FMT_MINI2SF: return "MINI2SF";
 	case GC_FMT_ZIP: return "ZIP";
 	case GC_FMT_SEVENZ: return "7Z";
 	case GC_FMT_GZIP: return "GZ";
@@ -236,6 +245,8 @@ const char *gc_format_ext(gc_format fmt)
 	case GC_FMT_MINIGSF: return "minigsf";
 	case GC_FMT_USF: return "usf";
 	case GC_FMT_MINIUSF: return "miniusf";
+	case GC_FMT_2SF: return "2sf";
+	case GC_FMT_MINI2SF: return "mini2sf";
 	default: return "";
 	}
 }

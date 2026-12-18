@@ -34,8 +34,8 @@
 #define IDC_MUTE0   1100
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,13,0
-PRODUCTVERSION 1,0,13,0
+FILEVERSION 1,0,15,0
+PRODUCTVERSION 1,0,15,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -48,12 +48,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Elrinth"
       VALUE "FileDescription", "XMPlay Game Music input plugin"
-      VALUE "FileVersion", "1.0.13"
+      VALUE "FileVersion", "1.0.15"
       VALUE "InternalName", "xmp-gamemusic"
       VALUE "LegalCopyright", "GPLv2+"
       VALUE "OriginalFilename", "xmp-gamemusic.dll"
       VALUE "ProductName", "xmp-gamemusic"
-      VALUE "ProductVersion", "1.0.13"
+      VALUE "ProductVersion", "1.0.15"
     END
   END
   BLOCK "VarFileInfo"
@@ -133,7 +133,7 @@ BEGIN
   CONTROL "14", 1113, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 144, 216, 26, 12
   CONTROL "15", 1114, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 172, 216, 26, 12
   CONTROL "16", 1115, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 200, 216, 26, 12
-  LTEXT "SPC/VGM/GYM/RSN = GME. KSS FM = NEZ++ (GME KSS is PSG/SCC only). GSF/USF need sibling .gsflib/.usflib. No .sap.", 2024, 8, 238, 344, 28
+  LTEXT "SPC/VGM/GYM/RSN = GME. KSS FM = NEZ++ (GME KSS is PSG/SCC only). GSF/USF/2SF need sibling .gsflib/.usflib/.2sflib. No .sap.", 2024, 8, 238, 344, 28
   DEFPUSHBUTTON "OK", IDOK, 244, 346, 50, 14
   PUSHBUTTON "Cancel", IDCANCEL, 302, 346, 50, 14
 END
@@ -169,6 +169,7 @@ END
 #define IDD_TAB_N163 216
 #define IDD_TAB_VRC7 217
 #define IDD_TAB_5B 218
+#define IDD_TAB_2SF 219
 #define IDC_FILTER 1030
 #define IDC_MONO 1031
 #define IDC_USELEN 1032
@@ -191,6 +192,7 @@ END
 #define IDC_GBS_INT 1060
 #define IDC_SPC_INT 1061
 #define IDC_GBS_HPF 1062
+#define IDC_2SF_INT 1063
 #define IDC_TRIMVGM 1036
 #define IDC_INFOBOX 1070
 #define IDC_MEASURE 1071
@@ -446,7 +448,7 @@ BEGIN
   EDITTEXT 1403, 218, 106, 26, 12, WS_TABSTOP
   LTEXT "HES: HuC6280 PSG + ADPCM. AY/CPC/SGC mute via the same grid. VGM/GYM: voice mute, no reverb.", -1, 8, 128, 264, 28
   CONTROL "USF HLE audio (default on; lazyusf2)", IDC_USF_HLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 158, 200, 12
-  LTEXT "HLE RSP gfx is always on so Display Lists fire DP interrupts (MK64 re-rip, Yoshi's Story). Sibling .usflib is not a playlist item. Interpreter. Not 64th Note / in_usf.dll. HCS / Adam Gashlin, kode54. No PSF/SSF/DSF/2SF.", -1, 8, 172, 264, 40
+  LTEXT "HLE RSP gfx is always on so Display Lists fire DP interrupts (MK64 re-rip, Yoshi's Story). Sibling .usflib is not a playlist item. Interpreter. Not 64th Note / in_usf.dll. HCS / Adam Gashlin, kode54. No PSF/SSF/DSF.", -1, 8, 172, 264, 40
 END
 
 IDD_TAB_INFO DIALOG 0, 0, 280, 220
@@ -634,4 +636,32 @@ BEGIN
   LTEXT "HLE RSP gfx is always on so Display Lists fire DP interrupts (Mario Kart 64 re-rip, Yoshi's Story).", -1, 8, 68, 264, 28
   LTEXT "Length tag is used as-is (sets often already include 2 loops). Fade tag 0 is a natural ending. No fake voice grid. Sibling .usflib path is on File Info.", -1, 8, 100, 264, 40
   LTEXT "HCS / Adam Gashlin (format). kode54 (lazyusf2). Interpreter; seek is reset + fast-forward.", -1, 8, 144, 264, 28
+END
+
+IDD_TAB_2SF DIALOG 0, 0, 280, 220
+STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Shell Dlg"
+BEGIN
+  LTEXT "2SF / MINI2SF — VIO2SF (kode54 / DeSmuME). Not in_vio2sf.dll.", -1, 8, 6, 264, 16
+  LTEXT "SPU interpolation", -1, 8, 28, 64, 10
+  COMBOBOX IDC_2SF_INT, 76, 26, 96, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+  LTEXT "SPU channels (checkbox = on)", -1, 8, 48, 140, 10
+  CONTROL "1",  1100, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8,   64, 28, 12
+  CONTROL "2",  1101, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 40,  64, 28, 12
+  CONTROL "3",  1102, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 72,  64, 28, 12
+  CONTROL "4",  1103, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 104, 64, 28, 12
+  CONTROL "5",  1104, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 136, 64, 28, 12
+  CONTROL "6",  1105, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 168, 64, 28, 12
+  CONTROL "7",  1106, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 200, 64, 28, 12
+  CONTROL "8",  1107, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 232, 64, 28, 12
+  CONTROL "9",  1108, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8,   80, 28, 12
+  CONTROL "10", 1109, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 40,  80, 28, 12
+  CONTROL "11", 1110, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 72,  80, 28, 12
+  CONTROL "12", 1111, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 104, 80, 28, 12
+  CONTROL "13", 1112, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 136, 80, 28, 12
+  CONTROL "14", 1113, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 168, 80, 28, 12
+  CONTROL "15", 1114, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 200, 80, 28, 12
+  CONTROL "16", 1115, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 232, 80, 28, 12
+  LTEXT "Supports both modern ROM-overlay sets and legacy SAVE-state 2SFs. Sibling .2sflib is not a playlist item and appears on File Info.", -1, 8, 104, 264, 28
+  LTEXT "Fade tag 0 is a natural ending. Seek is reset + fast-forward.", -1, 8, 136, 264, 20
 END

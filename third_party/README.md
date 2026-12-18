@@ -73,6 +73,14 @@ Sibling `.usflib` is a library, not a CheckFile format.
 Not a wrap of 64th Note / `in_usf.dll`. Format: HCS / Adam Gashlin
 (https://hcs64.com/usf/).
 
+## VIO2SF (DeSmuME, 2SF / MINI2SF)
+
+https://bitbucket.org/losnoco/vio2sf — GPLv2 (kode54 / DeSmuME team).
+Reentrant DeSmuME sound emulation library for Nintendo DS 2SF / MINI2SF
+with sibling `.2sflib`. Supports both modern ROM-overlay sets and legacy
+`SAVE`-chunk (`DeSmuME Savestate File` v8) sets. Uses the same `psflib`
+and `miniz` inflate as GSF and USF. Not a wrap of `in_vio2sf.dll`.
+
 ## Not vendored
 
 - NEZ `kss_conv` (not public domain)

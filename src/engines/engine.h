@@ -43,6 +43,7 @@ const gc_eng_ops *gc_eng_fatso(void);
 const gc_eng_ops *gc_eng_gsf(void);
 const gc_eng_ops *gc_eng_usf(void);
 const gc_eng_ops *gc_eng_ha(void);
+const gc_eng_ops *gc_eng_2sf(void);
 
 #ifdef __cplusplus
 }

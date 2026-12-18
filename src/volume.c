@@ -47,7 +47,7 @@ void gc_volume_init(gc_volume *v, const gc_config *cfg, gc_format fmt,
 		g = db_to_lin(cfg->loudness_db * 0.25f);
 		if (fmt >= 0 && fmt < 32)
 			g *= db_to_lin(cfg->trim_db[fmt]);
-		if (eng >= 0 && eng < 8)
+		if (eng >= 0 && eng < 16)
 			g *= db_to_lin(cfg->engine_db[eng]);
 	} else {
 		v->auto_norm = 1;

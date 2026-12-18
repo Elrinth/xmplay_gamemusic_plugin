@@ -15,7 +15,7 @@ typedef struct gc_config {
 	float loudness_db;     /* target peak-ish, default +2 */
 	float stereo_width;    /* 0 = off */
 	float trim_db[32];     /* index by gc_format */
-	float engine_db[8];    /* index by gc_engine */
+	float engine_db[16];   /* index by gc_engine */
 	gc_engine engine_nsf;
 	gc_engine engine_gbs;
 	gc_engine engine_kss;
@@ -60,6 +60,7 @@ typedef struct gc_config {
 	int gsf_loops;
 	gc_engine engine_gsf;
 	int usf_hle_audio;     /* lazyusf2; default on. HLE RSP gfx is always on. */
+	int twosf_interpolation; /* vio2sf SPU resampler 0..5 (default 2 = linear) */
 	int gbs_use_int;
 	int gbs_highpass;      /* optional GB capacitor high-pass */
 	int spc_interp;        /* 0 off, 1 linear, 2 cubic */

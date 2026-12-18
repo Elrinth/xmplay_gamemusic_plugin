@@ -34,6 +34,7 @@ const char *gc_engine_name(gc_engine e)
 	case GC_ENG_GSF: return "VIOGSF";
 	case GC_ENG_USF: return "lazyusf2";
 	case GC_ENG_HA: return "Highly Advanced";
+	case GC_ENG_2SF: return "VIO2SF";
 	default: return "Auto";
 	}
 }
@@ -55,6 +56,9 @@ static gc_engine parse_eng(const char *s)
 	if (!strcmp(s, "viogsf") || !strcmp(s, "VIOGSF") || !strcmp(s, "gsf") ||
 	    !strcmp(s, "GSF"))
 		return GC_ENG_GSF;
+	if (!strcmp(s, "vio2sf") || !strcmp(s, "VIO2SF") || !strcmp(s, "2sf") ||
+	    !strcmp(s, "2SF"))
+		return GC_ENG_2SF;
 	return GC_ENG_AUTO;
 }
 
@@ -67,6 +71,7 @@ static const char *eng_key(gc_engine e)
 	case GC_ENG_FATSO: return "fatso";
 	case GC_ENG_HA: return "ha";
 	case GC_ENG_GSF: return "viogsf";
+	case GC_ENG_2SF: return "vio2sf";
 	default: return "auto";
 	}
 }
@@ -103,6 +108,7 @@ void gc_config_defaults(gc_config *c)
 	c->gsf_interpolation = 1;
 	c->gsf_loops = 2;
 	c->usf_hle_audio = 1;
+	c->twosf_interpolation = 2; /* linear */
 	c->gbs_highpass = 0;
 	c->spc_interp = 1;
 	c->use_tag_length = 1;
@@ -283,6 +289,7 @@ static void rewrite_ini(const gc_config *c)
 	fprintf(f, "gsf_interpolation=%d\n", c->gsf_interpolation);
 	fprintf(f, "gsf_loops=%d\n", c->gsf_loops);
 	fprintf(f, "usf_hle_audio=%d\n", c->usf_hle_audio);
+	fprintf(f, "twosf_interpolation=%d\n", c->twosf_interpolation);
 	{
 		unsigned mask = 0;
 		int i;
@@ -405,6 +412,9 @@ int gc_config_load(gc_config *c)
 	if (c->gsf_loops > 16)
 		c->gsf_loops = 16;
 	c->usf_hle_audio = get_int("gamemusic", "usf_hle_audio", c->usf_hle_audio, ini) ? 1 : 0;
+	c->twosf_interpolation = get_int("gamemusic", "twosf_interpolation", c->twosf_interpolation, ini);
+	if (c->twosf_interpolation < 0) c->twosf_interpolation = 0;
+	if (c->twosf_interpolation > 5) c->twosf_interpolation = 5;
 	{
 		unsigned mask = (unsigned)get_int("gamemusic", "mute", 0, ini);
 		int i;
@@ -518,6 +528,7 @@ int gc_config_save(const gc_config *c)
 	set_int("gamemusic", "gsf_interpolation", c->gsf_interpolation, c->ini_path);
 	set_int("gamemusic", "gsf_loops", c->gsf_loops, c->ini_path);
 	set_int("gamemusic", "usf_hle_audio", c->usf_hle_audio, c->ini_path);
+	set_int("gamemusic", "twosf_interpolation", c->twosf_interpolation, c->ini_path);
 	{
 		unsigned mask = 0;
 		int i;
@@ -609,6 +620,9 @@ gc_engine gc_config_engine_for(const gc_config *c, gc_format fmt)
 	case GC_FMT_USF:
 	case GC_FMT_MINIUSF:
 		return GC_ENG_USF;
+	case GC_FMT_2SF:
+	case GC_FMT_MINI2SF:
+		return GC_ENG_2SF;
 	default:
 		return GC_ENG_AUTO;
 	}

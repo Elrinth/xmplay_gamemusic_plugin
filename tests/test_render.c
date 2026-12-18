@@ -365,23 +365,34 @@ int main(void)
 	{
 		unsigned char gsf[16] = { 'P', 'S', 'F', 0x22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		unsigned char usf[16] = { 'P', 'S', 'F', 0x21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+		unsigned char twosf[16] = { 'P', 'S', 'F', 0x24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		unsigned char psf1[16] = { 'P', 'S', 'F', 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 		expect(gc_probe(gsf, sizeof gsf, "a.minigsf") == GC_FMT_MINIGSF, "probe MINIGSF");
 		expect(gc_probe(usf, sizeof usf, "a.miniusf") == GC_FMT_MINIUSF, "probe MINIUSF");
 		expect(gc_probe(usf, sizeof usf, "a.usf") == GC_FMT_USF, "probe USF");
+		expect(gc_probe(twosf, sizeof twosf, "a.mini2sf") == GC_FMT_MINI2SF, "probe MINI2SF");
+		expect(gc_probe(twosf, sizeof twosf, "a.2sf") == GC_FMT_2SF, "probe 2SF");
 		expect(gc_probe(usf, sizeof usf, "set.usflib") == GC_FMT_UNKNOWN,
 		       "do not claim .usflib as a tune");
 		expect(gc_probe(gsf, sizeof gsf, "set.gsflib") == GC_FMT_UNKNOWN,
 		       "do not claim .gsflib as a tune");
-		expect(gc_is_psf_lib("Game.USFLib") && gc_is_psf_lib("set.gsflib"),
+		expect(gc_probe(twosf, sizeof twosf, "set.2sflib") == GC_FMT_UNKNOWN,
+		       "do not claim .2sflib as a tune");
+		expect(gc_is_psf_lib("Game.USFLib") && gc_is_psf_lib("set.gsflib") &&
+		       gc_is_psf_lib("mmzxa.2sflib"),
 		       "psf lib helper");
-		expect(!gc_is_psf_lib("track.miniusf") && !gc_is_psf_lib("track.usf"),
+		expect(!gc_is_psf_lib("track.miniusf") && !gc_is_psf_lib("track.usf") &&
+		       !gc_is_psf_lib("track.mini2sf") && !gc_is_psf_lib("track.2sf"),
 		       "tunes are not libs");
 		expect(gc_probe(psf1, sizeof psf1, "a.psf") == GC_FMT_UNKNOWN, "do not claim PSF1");
 		expect(gc_format_claimed(GC_FMT_GSF), "claim GSF");
 		expect(gc_format_claimed(GC_FMT_USF), "claim USF");
+		expect(gc_format_claimed(GC_FMT_2SF) && gc_format_claimed(GC_FMT_MINI2SF),
+		       "claim 2SF/MINI2SF");
 		expect(strcmp(gc_engine_name(GC_ENG_USF), "lazyusf2") == 0,
 		       "USF engine name");
+		expect(strcmp(gc_engine_name(GC_ENG_2SF), "VIO2SF") == 0,
+		       "VIO2SF engine name");
 		expect(cfg.usf_hle_audio == 1, "USF HLE audio default on");
 		expect(strcmp(gc_engine_name(GC_ENG_HA), "Highly Advanced") == 0,
 		       "HA engine name");

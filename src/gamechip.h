@@ -9,8 +9,8 @@ extern "C" {
 #endif
 
 #define PLUGIN_NAME    "Game Music"
-#define PLUGIN_VERSION "1.0.13"
-#define PLUGIN_XMPVER  1001300 /* 1*1000000+0*10000+13*100; FILEVERSION 1.0.13.0 */
+#define PLUGIN_VERSION "1.0.15"
+#define PLUGIN_XMPVER  1001500 /* 1*1000000+0*10000+15*100; FILEVERSION 1.0.15.0 */
 
 #define GC_MAX_PATH        1024
 #define GC_MAX_TITLE       256
@@ -71,6 +71,8 @@ typedef enum {
 	GC_FMT_MINIGSF,
 	GC_FMT_USF,
 	GC_FMT_MINIUSF,
+	GC_FMT_2SF,
+	GC_FMT_MINI2SF,
 	GC_FMT_ZIP,
 	GC_FMT_SEVENZ,
 	GC_FMT_GZIP
@@ -84,7 +86,8 @@ typedef enum {
 	GC_ENG_FATSO,
 	GC_ENG_GSF,
 	GC_ENG_USF,
-	GC_ENG_HA
+	GC_ENG_HA,
+	GC_ENG_2SF
 } gc_engine;
 
 typedef struct gc_track_info {
