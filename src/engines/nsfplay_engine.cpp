@@ -476,16 +476,21 @@ static int nsf_set_track(gc_eng_state *st, int track0)
 static int nsf_render(gc_eng_state *st, float *stereo, int frames)
 {
 	nsf_state *s = (nsf_state *)st;
-	int16_t *tmp;
+	int16_t stack_tmp[2048];
+	int16_t *tmp = stack_tmp;
+	int heap_tmp = 0;
 	int i;
 	if (!s || !s->player || !stereo || frames <= 0)
 		return 0;
 	/* Never EOF on NSFPlay IsStopped — player.c ends via cap_frames only.
 	   Re-arm after early FADE/Detect leftovers; if still stopped, emit silence
 	   so a 10-min untagged placeholder survives (Zelda II track 1). */
-	tmp = (int16_t *)malloc((size_t)frames * 2u * sizeof(int16_t));
-	if (!tmp)
-		return 0;
+	if (frames > 1024) {
+		tmp = (int16_t *)malloc((size_t)frames * 2u * sizeof(int16_t));
+		if (!tmp)
+			return 0;
+		heap_tmp = 1;
+	}
 	if (s->player->IsStopped()) {
 		nsf_playback_clear(s);
 		s->player->SetSong(s->track);
@@ -494,18 +499,18 @@ static int nsf_render(gc_eng_state *st, float *stereo, int frames)
 	}
 	if (s->player->IsStopped()) {
 		memset(stereo, 0, (size_t)frames * 2u * sizeof(float));
-		free(tmp);
+		if (heap_tmp) free(tmp);
 		return frames;
 	}
 	if (s->packed) {
 		s->packed->render(*s->player, tmp, stereo, frames);
-		free(tmp);
+		if (heap_tmp) free(tmp);
 		return frames;
 	}
 	s->player->Render(tmp, (xgm::UINT32)frames);
 	for (i = 0; i < frames * 2; ++i)
 		stereo[i] = (float)tmp[i] / 32768.0f;
-	free(tmp);
+	if (heap_tmp) free(tmp);
 	return frames;
 }
 

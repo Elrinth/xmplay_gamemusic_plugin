@@ -168,16 +168,15 @@ static void play_unlock(void)
 
 static int current_audible_ms(void)
 {
-	if (xmpfstatus && xmpfstatus->GetTime && xmpfstatus->IsPlaying &&
-	    xmpfstatus->IsPlaying()) {
+	if (xmpfstatus && xmpfstatus->GetTime) {
 		double t = xmpfstatus->GetTime();
 		if (t >= 0.0)
-			return (int)(t * 1000.0);
+			return (int)(t * 1000.0 + 0.5);
 	}
 	return -1;
 }
 
-static int snapshot_live_for_ui(gc_live_state *live, gc_tracker_row *rows,
+static int snapshot_live_for_ui(int audible_ms, gc_live_state *live, gc_tracker_row *rows,
                                 int max_rows, int *out_nrows)
 {
 	int ok = 0;
@@ -187,7 +186,7 @@ static int snapshot_live_for_ui(gc_live_state *live, gc_tracker_row *rows,
 		*out_nrows = 0;
 	play_lock();
 	if (g_play)
-		ok = gc_player_get_live(g_play, live, rows, max_rows, out_nrows);
+		ok = gc_player_get_live_at(g_play, audible_ms, live, rows, max_rows, out_nrows);
 	play_unlock();
 	return ok;
 }
@@ -1632,6 +1631,8 @@ static INT_PTR CALLBACK Tab2sfProc(HWND h, UINT m, WPARAM w, LPARAM l)
 	return live_mix_tab(h, m, w, l, 0, 15, fill_2sf_page, read_2sf_page);
 }
 
+static gc_tracker_row g_dlg_rows[GC_TRACKER_ROWS];
+
 static LRESULT CALLBACK MonitorCanvasProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 {
 	if (m == WM_ERASEBKGND)
@@ -1641,16 +1642,16 @@ static LRESULT CALLBACK MonitorCanvasProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 		HDC dc = BeginPaint(hwnd, &ps);
 		RECT rc;
 		gc_live_state live;
-		gc_tracker_row rows[GC_TRACKER_ROWS];
 		int nrows = 0;
+		int aud_ms = current_audible_ms();
 		GetClientRect(hwnd, &rc);
 		if (!g_dlg_vis_ready) {
 			gc_vis_init(&g_dlg_vis);
 			g_dlg_vis_ready = 1;
 		}
-		snapshot_live_for_ui(&live, rows, GC_TRACKER_ROWS, &nrows);
+		snapshot_live_for_ui(aud_ms, &live, g_dlg_rows, GC_TRACKER_ROWS, &nrows);
 		gc_vis_render(&g_dlg_vis, dc, rc.right - rc.left, rc.bottom - rc.top,
-		              &live, rows, nrows, current_audible_ms());
+		              &live, g_dlg_rows, nrows, aud_ms);
 		EndPaint(hwnd, &ps);
 		return 0;
 	}
@@ -1692,7 +1693,7 @@ static INT_PTR CALLBACK TabMonitorProc(HWND h, UINT m, WPARAM w, LPARAM l)
 			gc_vis_init(&g_dlg_vis);
 			g_dlg_vis_ready = 1;
 		}
-		SetTimer(h, 1, 33, NULL);
+		SetTimer(h, 1, 16, NULL);
 		return TRUE;
 	}
 	if (m == WM_TIMER && w == 1) {
@@ -2481,7 +2482,7 @@ static void WINAPI gc_GetSamples(char *buf)
 	if (!buf)
 		return;
 	buf[0] = '\0';
-	if (!snapshot_live_for_ui(&live, NULL, 0, NULL) || !live.valid)
+	if (!snapshot_live_for_ui(current_audible_ms(), &live, NULL, 0, NULL) || !live.valid)
 		return;
 	local[0] = '\0';
 	if (live.chips_str[0]) {
@@ -2531,11 +2532,13 @@ static void WINAPI gc_VisSize(HDC dc, SIZE *size)
 	size->cy = 280;
 }
 
+static gc_tracker_row g_xmp_vis_rows[GC_TRACKER_ROWS];
+
 static BOOL WINAPI gc_VisRenderDC(HDC dc, SIZE size, DWORD flags)
 {
 	gc_live_state live;
-	gc_tracker_row rows[GC_TRACKER_ROWS];
 	int nrows = 0;
+	int aud_ms = current_audible_ms();
 	(void)flags;
 	if (!dc || size.cx < 8 || size.cy < 8)
 		return FALSE;
@@ -2543,9 +2546,9 @@ static BOOL WINAPI gc_VisRenderDC(HDC dc, SIZE size, DWORD flags)
 		gc_vis_init(&g_xmp_vis);
 		g_xmp_vis_open = 1;
 	}
-	snapshot_live_for_ui(&live, rows, GC_TRACKER_ROWS, &nrows);
+	snapshot_live_for_ui(aud_ms, &live, g_xmp_vis_rows, GC_TRACKER_ROWS, &nrows);
 	gc_vis_render(&g_xmp_vis, dc, (int)size.cx, (int)size.cy,
-	              &live, rows, nrows, current_audible_ms());
+	              &live, g_xmp_vis_rows, nrows, aud_ms);
 	return TRUE;
 }
 

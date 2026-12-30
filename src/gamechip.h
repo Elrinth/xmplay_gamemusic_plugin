@@ -124,7 +124,8 @@ typedef struct gc_info {
 
 #define GC_MAX_CHIPS     12
 #define GC_MAX_LIVE_CH   36
-#define GC_TRACKER_ROWS  64
+#define GC_TRACKER_ROWS  256 /* ~8.5s at 30 rows/s */
+#define GC_LIVE_HIST     256 /* ~4.3s at 60 fps */
 
 #define GC_CH_KIND_TONE  0
 #define GC_CH_KIND_NOISE 1

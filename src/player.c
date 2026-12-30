@@ -139,6 +139,16 @@ void gc_player_format_chips(const gc_info *inf, char *buf, size_t cap)
 		break;
 	}
 }
+typedef struct gc_live_frame {
+	int pos_ms;
+	int chip_count;
+	gc_chip_status chips[GC_MAX_CHIPS];
+	int ch_count;
+	gc_ch_status ch[GC_MAX_LIVE_CH];
+	float master_l;
+	float master_r;
+} gc_live_frame;
+
 struct gc_player {
     void *m666;
 	const gc_eng_ops *dmc2_ops;
@@ -176,7 +186,12 @@ struct gc_player {
 	int64_t cache_mtime;
 	unsigned char cur_mute[GC_MAX_CHANNELS];
 	gc_live_state live;
+	gc_live_frame *hist;     /* GC_LIVE_HIST ring of 60 Hz audible-sync frames */
+	int hist_head;
+	int hist_count;
 	gc_tracker_row rows[GC_TRACKER_ROWS];
+	gc_tracker_row pending_row;
+	int row_sub;             /* 0..1: coalesces 2x 60Hz frames -> 30 rows/s */
 	gc_ch_status prev_ch[GC_MAX_LIVE_CH];
 	int prev_ch_count;
 	uint8_t chip_peak[GC_MAX_CHIPS];
@@ -185,7 +200,7 @@ struct gc_player {
 	int row_count;
 	uint32_t row_seq;
 	int live_acc_frames;
-	int tracker_acc_frames;
+	float tick_pk_l, tick_pk_r;
 	float vu_l, vu_r;
 #ifdef _WIN32
 	CRITICAL_SECTION live_cs;
@@ -218,12 +233,19 @@ static void live_reset_tracker(gc_player *p)
 	if (!p)
 		return;
 	live_lock(p);
+	p->hist_head = 0;
+	p->hist_count = 0;
 	p->row_head = 0;
 	p->row_count = 0;
 	p->row_seq = 0;
+	p->row_sub = 0;
 	p->prev_ch_count = 0;
 	p->live_acc_frames = 0;
-	p->tracker_acc_frames = 0;
+	p->tick_pk_l = 0.0f;
+	p->tick_pk_r = 0.0f;
+	p->vu_l = 0.0f;
+	p->vu_r = 0.0f;
+	memset(&p->pending_row, 0, sizeof p->pending_row);
 	memset(p->prev_ch, 0, sizeof p->prev_ch);
 	memset(p->chip_peak, 0, sizeof p->chip_peak);
 	memset(p->ch_peak, 0, sizeof p->ch_peak);
@@ -279,10 +301,11 @@ static void live_build_fallback(gc_player *p, gc_live_state *out, float pk_l, fl
 	}
 }
 
-static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
+static void live_capture_at(gc_player *p, int pos_ms, float pk_l, float pk_r, int record_hist)
 {
 	gc_live_state snap;
-	gc_tracker_row row;
+	gc_tracker_row emit_out;
+	int do_emit_row = 0;
 	int i, c, have_eng = 0;
 	if (!p)
 		return;
@@ -335,7 +358,7 @@ static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
 		if (target_vu >= prev_vu)
 			ch->vu = target_vu;
 		else {
-			int dec = prev_vu - 22;
+			int dec = prev_vu - 14; /* smooth ~0.3s release at 60 Hz */
 			ch->vu = (uint8_t)(dec > (int)target_vu ? dec : (int)target_vu);
 		}
 		p->ch_peak[i] = ch->vu;
@@ -351,7 +374,7 @@ static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
 		int prev_c = p->chip_peak[c];
 		uint8_t cur_c = snap.chips[c].level;
 		if (cur_c < prev_c) {
-			int dec = prev_c - 18;
+			int dec = prev_c - 12;
 			cur_c = (uint8_t)(dec > (int)cur_c ? dec : (int)cur_c);
 		}
 		snap.chips[c].level = cur_c;
@@ -365,38 +388,52 @@ static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
 	snap.engine = p->engine;
 	snap.track = p->track;
 	snap.track_count = p->info.track_count;
-	snap.pos_ms = p->rate > 0 ? (int)((int64_t)p->frames_played * 1000 / p->rate) : 0;
+	snap.pos_ms = pos_ms;
 	snap.length_ms = p->length_ms;
 	memcpy(snap.game, p->info.game, sizeof snap.game);
 	if (p->track >= 0 && p->track < GC_MAX_TRACKS)
 		memcpy(snap.track_title, p->info.tracks[p->track].title, sizeof snap.track_title);
 	gc_player_format_chips(&p->info, snap.chips_str, sizeof snap.chips_str);
-	p->vu_l = pk_l > p->vu_l ? pk_l : p->vu_l * 0.85f + pk_l * 0.15f;
-	p->vu_r = pk_r > p->vu_r ? pk_r : p->vu_r * 0.85f + pk_r * 0.15f;
+	p->vu_l = pk_l > p->vu_l ? pk_l : p->vu_l * 0.88f + pk_l * 0.12f;
+	p->vu_r = pk_r > p->vu_r ? pk_r : p->vu_r * 0.88f + pk_r * 0.12f;
 	snap.master_l = p->vu_l;
 	snap.master_r = p->vu_r;
 
-	if (emit_row) {
-		memset(&row, 0, sizeof row);
-		row.row_idx = p->row_seq++;
-		row.pos_ms = snap.pos_ms;
-		row.ch_count = snap.ch_count;
+	if (record_hist) {
+		/* Compute 60 Hz per-frame diff and coalesce 2 frames -> 30 rows/s
+		   (33.3 ms/row) while NEVER dropping a note trigger or key-off! */
+		if (p->row_sub == 0) {
+			memset(&p->pending_row, 0, sizeof p->pending_row);
+			p->pending_row.pos_ms = pos_ms;
+			p->pending_row.ch_count = snap.ch_count;
+			for (i = 0; i < snap.ch_count; ++i) {
+				p->pending_row.cells[i].inst = -1;
+				p->pending_row.cells[i].vol = 0xFF;
+			}
+		} else if (snap.ch_count > p->pending_row.ch_count) {
+			for (i = p->pending_row.ch_count; i < snap.ch_count; ++i) {
+				p->pending_row.cells[i].inst = -1;
+				p->pending_row.cells[i].vol = 0xFF;
+			}
+			p->pending_row.ch_count = snap.ch_count;
+		}
 		for (i = 0; i < snap.ch_count; ++i) {
 			const gc_ch_status *cur = &snap.ch[i];
 			const gc_ch_status *prv = (i < p->prev_ch_count) ? &p->prev_ch[i] : NULL;
-			gc_tracker_cell *cell = &row.cells[i];
+			gc_tracker_cell *dst = &p->pending_row.cells[i];
+			gc_tracker_cell cell;
 			int was_on = prv ? prv->key_on : 0;
 			uint8_t kflags = 0;
 			if (cur->muted) kflags |= GC_CELL_MUTED;
 			if (cur->kind == GC_CH_KIND_NOISE) kflags |= GC_CELL_NOISE;
 			if (cur->kind == GC_CH_KIND_PCM) kflags |= GC_CELL_PCM;
-			cell->note = 0;
-			cell->inst = -1;
-			cell->vol = 0xFF;
-			cell->flags = kflags;
+			cell.note = 0;
+			cell.inst = -1;
+			cell.vol = 0xFF;
+			cell.flags = kflags;
 			if (cur->key_on && !cur->muted) {
 				int is_new = 0;
-				cell->flags |= GC_CELL_KEYON;
+				cell.flags |= GC_CELL_KEYON;
 				if (!was_on) {
 					is_new = 1;
 				} else if (cur->kind == GC_CH_KIND_TONE) {
@@ -408,29 +445,62 @@ static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
 						is_new = 1;
 				}
 				if (is_new) {
-					cell->note = (cur->note > 0) ? cur->note : -2;
-					cell->inst = cur->inst;
-					cell->vol = cur->vol_raw;
-					cell->flags |= GC_CELL_TRIGGER;
+					cell.note = (cur->note > 0) ? cur->note : -2;
+					cell.inst = cur->inst;
+					cell.vol = cur->vol_raw;
+					cell.flags |= GC_CELL_TRIGGER;
 				} else {
 					if (prv && cur->inst >= 0 && cur->inst != prv->inst)
-						cell->inst = cur->inst;
+						cell.inst = cur->inst;
 					if (prv && cur->vol_raw != 0xFF && cur->vol_raw != prv->vol_raw)
-						cell->vol = cur->vol_raw;
+						cell.vol = cur->vol_raw;
 				}
 			} else if (was_on) {
-				cell->note = -1; /* === key-off */
+				cell.note = -1; /* === key-off */
+			}
+			/* Merge into pending_row: new trigger always wins; else preserve
+			   an earlier trigger from sub-frame 0! */
+			if (p->row_sub == 0 || (cell.flags & GC_CELL_TRIGGER)) {
+				*dst = cell;
+			} else if (!(dst->flags & GC_CELL_TRIGGER)) {
+				if (cell.note == -1)
+					dst->note = -1;
+				if (cell.inst >= 0)
+					dst->inst = cell.inst;
+				if (cell.vol != 0xFF)
+					dst->vol = cell.vol;
+				dst->flags = (uint8_t)((dst->flags & GC_CELL_TRIGGER) | cell.flags);
 			}
 			p->prev_ch[i] = *cur;
 		}
 		p->prev_ch_count = snap.ch_count;
+		p->row_sub++;
+		if (p->row_sub >= 2) {
+			p->pending_row.row_idx = p->row_seq++;
+			emit_out = p->pending_row;
+			do_emit_row = 1;
+			p->row_sub = 0;
+		}
 	}
 
 	live_lock(p);
 	snap.seq = p->live.seq + 1;
 	p->live = snap;
-	if (emit_row) {
-		p->rows[p->row_head] = row;
+	if (record_hist && p->hist) {
+		gc_live_frame *hf = &p->hist[p->hist_head];
+		hf->pos_ms = pos_ms;
+		hf->chip_count = snap.chip_count;
+		memcpy(hf->chips, snap.chips, sizeof hf->chips);
+		hf->ch_count = snap.ch_count;
+		memcpy(hf->ch, snap.ch, sizeof hf->ch);
+		hf->master_l = snap.master_l;
+		hf->master_r = snap.master_r;
+		p->hist_head = (p->hist_head + 1) % GC_LIVE_HIST;
+		if (p->hist_count < GC_LIVE_HIST)
+			p->hist_count++;
+	}
+	if (do_emit_row) {
+		p->rows[p->row_head] = emit_out;
 		p->row_head = (p->row_head + 1) % GC_TRACKER_ROWS;
 		if (p->row_count < GC_TRACKER_ROWS)
 			p->row_count++;
@@ -1281,7 +1351,8 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		}
 		snprintf(p->info.chips, sizeof p->info.chips, "%s", chbuf);
 	}
-	live_capture(p, 0.0f, 0.0f, 0);
+	p->hist = (gc_live_frame *)calloc(GC_LIVE_HIST, sizeof *p->hist);
+	live_capture_at(p, 0, 0.0f, 0.0f, 0);
 	free(unpacked);
 	free(zip_music.data);
 	free(zip_m3u.data);
@@ -1293,6 +1364,8 @@ void gc_player_close(gc_player *p)
 {
 	if (!p)
 		return;
+	free(p->hist);
+	p->hist = NULL;
 	m666_free(p->m666);
 	if (p->dmc2_ops && p->dmc2_ops->close && p->dmc2_eng)
 		p->dmc2_ops->close(p->dmc2_eng);
@@ -1377,7 +1450,7 @@ int gc_player_length_ms(gc_player *p)
 
 int gc_player_process(gc_player *p, float *stereo, int frames)
 {
-	int got, left;
+	int left, tick_step, got_total = 0;
 	if (!p || !p->ops || !p->ops->render || !stereo || frames <= 0)
 		return 0;
 	if (p->track < GC_MAX_TRACKS && p->track_pending_measure[p->track] &&
@@ -1391,142 +1464,160 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 		if (frames > left)
 			frames = left;
 	}
-	got = p->ops->render(p->eng, stereo, frames);
-	/* Until cap_frames: never treat engine stop as EOF for untagged chip
-	   placeholders (NSFPlay IsStopped / early FADE). Fill silence and
-	   keep counting so the 10-min TIME survives. */
-	if (got <= 0) {
-		int placeholder = (p->untagged_fallback_ms > 0 &&
-		                   p->length_ms == p->untagged_fallback_ms) ||
-		                  (p->track < GC_MAX_TRACKS &&
-		                   p->track_pending_measure[p->track]) ||
-		                  (p->format == GC_FMT_NSF || p->format == GC_FMT_NSFE ||
-		                   p->format == GC_FMT_NEZ || p->format == GC_FMT_NSZ);
-		if (placeholder && p->cap_frames > 0 &&
-		    p->frames_played < p->cap_frames) {
-			memset(stereo, 0, (size_t)frames * 2u * sizeof(float));
-			got = frames;
-		} else {
-			return 0;
-		}
-	}
-	m666_mix(p->m666, stereo, got);
-	if (p->dmc2_ops && p->dmc2_ops->render && p->dmc2_eng && got > 0) {
-		float tmp[1024];
-		int done = 0;
-		while (done < got) {
-			int chunk = got - done;
-			int n, i;
-			if (chunk > 512)
-				chunk = 512;
-			n = p->dmc2_ops->render(p->dmc2_eng, tmp, chunk);
-			for (i = 0; i < n * 2; ++i)
-				stereo[done * 2 + i] += tmp[i];
-			done += chunk;
-		}
-	}
-	/* Live silence-cut: OFF for NSF family (always — deferred lengths), and
-	   OFF for any untagged chip placeholder / pending measure. Deferred
-	   measure owns SFX silence-ends (live SetLength in 1.0.10). Never EOF early. */
-	{
-		int allow_sil = 0;
-		if (p->silence_ms > 0) {
-			switch (p->format) {
-			case GC_FMT_NSF:
-			case GC_FMT_NSFE:
-			case GC_FMT_NEZ:
-			case GC_FMT_NSZ:
-				allow_sil = 0;
-				break;
-			default:
-				allow_sil = 1;
-				if (p->untagged_fallback_ms > 0 &&
-				    p->length_ms == p->untagged_fallback_ms)
-					allow_sil = 0;
-				if (p->track < GC_MAX_TRACKS &&
-				    p->track_pending_measure[p->track])
-					allow_sil = 0;
-				if (p->protect_tagged && p->track < GC_MAX_TRACKS &&
-				    p->track_tagged[p->track])
-					allow_sil = 0;
+	/* Slice rendering into exact 60 Hz (~16.67 ms) frames so large host audio
+	   callbacks (e.g. 4096-frame / 93ms chunks in XMPlay) never skip notes or
+	   quantize tracker/VU timestamps unevenly. Audio output is bit-identical. */
+	tick_step = p->rate > 0 ? p->rate / 60 : 800;
+	if (tick_step < 128)
+		tick_step = 128;
+
+	while (got_total < frames) {
+		int need = tick_step - p->live_acc_frames;
+		int slice, got;
+		float *dst = stereo + (size_t)got_total * 2u;
+		if (need <= 0)
+			need = tick_step;
+		slice = frames - got_total;
+		if (slice > need)
+			slice = need;
+
+		got = p->ops->render(p->eng, dst, slice);
+		/* Until cap_frames: never treat engine stop as EOF for untagged chip
+		   placeholders (NSFPlay IsStopped / early FADE). Fill silence and
+		   keep counting so the 10-min TIME survives. */
+		if (got <= 0) {
+			int placeholder = (p->untagged_fallback_ms > 0 &&
+			                   p->length_ms == p->untagged_fallback_ms) ||
+			                  (p->track < GC_MAX_TRACKS &&
+			                   p->track_pending_measure[p->track]) ||
+			                  (p->format == GC_FMT_NSF || p->format == GC_FMT_NSFE ||
+			                   p->format == GC_FMT_NEZ || p->format == GC_FMT_NSZ);
+			if (placeholder && p->cap_frames > 0 &&
+			    p->frames_played < p->cap_frames) {
+				memset(dst, 0, (size_t)slice * 2u * sizeof(float));
+				got = slice;
+			} else {
 				break;
 			}
 		}
-		if (allow_sil) {
-			int i, keep = got;
-			float thr = 1.5e-3f;
-			for (i = 0; i < got; ++i) {
-				float aL = stereo[i * 2];
-				float aR = stereo[i * 2 + 1];
-				if (aL < 0) aL = -aL;
-				if (aR < 0) aR = -aR;
-				if (aL > thr || aR > thr) {
-					p->heard_audio = 1;
-					p->silent_frames = 0;
-				} else if (p->heard_audio) {
-					p->silent_frames++;
-					if ((int)((int64_t)p->silent_frames * 1000 / p->rate) >=
-					    p->silence_ms) {
-						keep = i + 1;
-						p->frames_played += keep;
-						gc_volume_process(&p->vol, stereo, keep);
-						p->cap_frames = p->frames_played;
-						return keep;
+		m666_mix(p->m666, dst, got);
+		if (p->dmc2_ops && p->dmc2_ops->render && p->dmc2_eng && got > 0) {
+			float tmp[1024];
+			int done = 0;
+			while (done < got) {
+				int chunk = got - done;
+				int n, i;
+				if (chunk > 512)
+					chunk = 512;
+				n = p->dmc2_ops->render(p->dmc2_eng, tmp, chunk);
+				for (i = 0; i < n * 2; ++i)
+					dst[done * 2 + i] += tmp[i];
+				done += chunk;
+			}
+		}
+		/* Live silence-cut: OFF for NSF family (always — deferred lengths), and
+		   OFF for any untagged chip placeholder / pending measure. Deferred
+		   measure owns SFX silence-ends (live SetLength in 1.0.10). Never EOF early. */
+		{
+			int allow_sil = 0;
+			if (p->silence_ms > 0) {
+				switch (p->format) {
+				case GC_FMT_NSF:
+				case GC_FMT_NSFE:
+				case GC_FMT_NEZ:
+				case GC_FMT_NSZ:
+					allow_sil = 0;
+					break;
+				default:
+					allow_sil = 1;
+					if (p->untagged_fallback_ms > 0 &&
+					    p->length_ms == p->untagged_fallback_ms)
+						allow_sil = 0;
+					if (p->track < GC_MAX_TRACKS &&
+					    p->track_pending_measure[p->track])
+						allow_sil = 0;
+					if (p->protect_tagged && p->track < GC_MAX_TRACKS &&
+					    p->track_tagged[p->track])
+						allow_sil = 0;
+					break;
+				}
+			}
+			if (allow_sil) {
+				int i, keep = got;
+				float thr = 1.5e-3f;
+				for (i = 0; i < got; ++i) {
+					float aL = dst[i * 2];
+					float aR = dst[i * 2 + 1];
+					if (aL < 0) aL = -aL;
+					if (aR < 0) aR = -aR;
+					if (aL > thr || aR > thr) {
+						p->heard_audio = 1;
+						p->silent_frames = 0;
+					} else if (p->heard_audio) {
+						p->silent_frames++;
+						if ((int)((int64_t)p->silent_frames * 1000 / p->rate) >=
+						    p->silence_ms) {
+							keep = i + 1;
+							p->frames_played += keep;
+							gc_volume_process(&p->vol, dst, keep);
+							p->cap_frames = p->frames_played;
+							return got_total + keep;
+						}
 					}
 				}
 			}
 		}
-	}
-	/* Short fade in the last fade_ms of a known length.
-	   Safety clamp: never allow a bogus/oversized fade to span the whole song. */
-	if (p->length_ms > 0 && p->fade_ms > 0) {
-		int i;
-		int efade = p->fade_ms;
-		int played_ms = (int)((int64_t)p->frames_played * 1000 / p->rate);
-		int fade_start;
-		if (p->length_ms > 1500 && efade > p->length_ms / 2)
-			efade = p->length_ms / 2;
-		fade_start = p->length_ms - efade;
-		for (i = 0; i < got; ++i) {
-			int t = played_ms + (int)((int64_t)i * 1000 / p->rate);
-			if (t > fade_start) {
-				float a = (float)(p->length_ms - t) / (float)efade;
-				if (a < 0.0f) a = 0.0f;
-				if (a > 1.0f) a = 1.0f;
-				stereo[i * 2] *= a;
-				stereo[i * 2 + 1] *= a;
+		/* Short fade in the last fade_ms of a known length.
+		   Safety clamp: never allow a bogus/oversized fade to span the whole song. */
+		if (p->length_ms > 0 && p->fade_ms > 0) {
+			int i;
+			int efade = p->fade_ms;
+			int played_ms = (int)((int64_t)p->frames_played * 1000 / p->rate);
+			int fade_start;
+			if (p->length_ms > 1500 && efade > p->length_ms / 2)
+				efade = p->length_ms / 2;
+			fade_start = p->length_ms - efade;
+			for (i = 0; i < got; ++i) {
+				int t = played_ms + (int)((int64_t)i * 1000 / p->rate);
+				if (t > fade_start) {
+					float a = (float)(p->length_ms - t) / (float)efade;
+					if (a < 0.0f) a = 0.0f;
+					if (a > 1.0f) a = 1.0f;
+					dst[i * 2] *= a;
+					dst[i * 2 + 1] *= a;
+				}
 			}
 		}
-	}
-	gc_volume_process(&p->vol, stereo, got);
-	p->frames_played += got;
-	{
-		float pk_l = 0.0f, pk_r = 0.0f;
-		int i;
-		int live_step = p->rate > 0 ? p->rate / 40 : 1200;
-		int row_step = p->rate > 0 ? p->rate / 20 : 2400;
-		if (live_step < 256) live_step = 256;
-		if (row_step < 512) row_step = 512;
-		for (i = 0; i < got; ++i) {
-			float l = stereo[i * 2];
-			float r = stereo[i * 2 + 1];
-			if (l < 0) l = -l;
-			if (r < 0) r = -r;
-			if (l > pk_l) pk_l = l;
-			if (r > pk_r) pk_r = r;
+		gc_volume_process(&p->vol, dst, got);
+		{
+			int i;
+			for (i = 0; i < got; ++i) {
+				float l = dst[i * 2];
+				float r = dst[i * 2 + 1];
+				if (l < 0) l = -l;
+				if (r < 0) r = -r;
+				if (l > p->tick_pk_l) p->tick_pk_l = l;
+				if (r > p->tick_pk_r) p->tick_pk_r = r;
+			}
 		}
+		p->frames_played += got;
 		p->live_acc_frames += got;
-		p->tracker_acc_frames += got;
-		if (p->tracker_acc_frames >= row_step) {
-			p->tracker_acc_frames %= row_step;
+		got_total += got;
+		if (p->live_acc_frames >= tick_step) {
+			int f_ms = p->rate > 0
+			               ? (int)((int64_t)(p->frames_played - p->live_acc_frames) * 1000 / p->rate)
+			               : 0;
+			if (f_ms < 0)
+				f_ms = 0;
+			live_capture_at(p, f_ms, p->tick_pk_l, p->tick_pk_r, 1);
 			p->live_acc_frames = 0;
-			live_capture(p, pk_l, pk_r, 1);
-		} else if (p->live_acc_frames >= live_step) {
-			p->live_acc_frames = 0;
-			live_capture(p, pk_l, pk_r, 0);
+			p->tick_pk_l = 0.0f;
+			p->tick_pk_r = 0.0f;
 		}
+		if (got < slice)
+			break;
 	}
-	return got;
+	return got_total;
 }
 
 int gc_player_seek_ms(gc_player *p, int ms)
@@ -1600,8 +1691,8 @@ void gc_player_apply_mute(gc_player *p, const gc_config *cfg)
 		p->ops->set_mute(p->eng, cfg->mute, level);
 }
 
-int gc_player_get_live(gc_player *p, gc_live_state *out_state,
-                       gc_tracker_row *out_rows, int max_rows, int *out_nrows)
+int gc_player_get_live_at(gc_player *p, int target_ms, gc_live_state *out_state,
+                          gc_tracker_row *out_rows, int max_rows, int *out_nrows)
 {
 	int n, start, i;
 	if (out_nrows)
@@ -1609,8 +1700,47 @@ int gc_player_get_live(gc_player *p, gc_live_state *out_state,
 	if (!p)
 		return 0;
 	live_lock(p);
-	if (out_state)
+	if (out_state) {
 		*out_state = p->live;
+		if (target_ms >= 0 && p->hist && p->hist_count > 0) {
+			int hstart = (p->hist_head - p->hist_count + GC_LIVE_HIST) % GC_LIVE_HIST;
+			int pick = hstart;
+			for (i = p->hist_count - 1; i >= 0; --i) {
+				int idx = (hstart + i) % GC_LIVE_HIST;
+				if (p->hist[idx].pos_ms <= target_ms) {
+					pick = idx;
+					break;
+				}
+				pick = idx;
+			}
+			{
+				const gc_live_frame *hf = &p->hist[pick];
+				int c;
+				out_state->pos_ms = hf->pos_ms;
+				out_state->master_l = hf->master_l;
+				out_state->master_r = hf->master_r;
+				out_state->chip_count = hf->chip_count;
+				memcpy(out_state->chips, hf->chips, sizeof out_state->chips);
+				out_state->ch_count = hf->ch_count;
+				memcpy(out_state->ch, hf->ch, sizeof out_state->ch);
+				/* Reflect live mute toggles immediately even on buffered frames. */
+				for (c = 0; c < out_state->chip_count; ++c)
+					out_state->chips[c].active = 0;
+				for (i = 0; i < out_state->ch_count; ++i) {
+					gc_ch_status *ch = &out_state->ch[i];
+					if (ch->mute_slot >= 0 && ch->mute_slot < GC_MAX_CHANNELS)
+						ch->muted = p->cur_mute[ch->mute_slot] ? 1 : 0;
+					if (ch->muted) {
+						ch->key_on = 0;
+						ch->vu = 0;
+					} else if (ch->chip_idx < (uint8_t)out_state->chip_count &&
+					           (ch->key_on || ch->vu > 12)) {
+						out_state->chips[ch->chip_idx].active = 1;
+					}
+				}
+			}
+		}
+	}
 	if (out_rows && max_rows > 0 && p->row_count > 0) {
 		n = p->row_count;
 		if (n > max_rows)
@@ -1623,6 +1753,12 @@ int gc_player_get_live(gc_player *p, gc_live_state *out_state,
 	}
 	live_unlock(p);
 	return 1;
+}
+
+int gc_player_get_live(gc_player *p, gc_live_state *out_state,
+                       gc_tracker_row *out_rows, int max_rows, int *out_nrows)
+{
+	return gc_player_get_live_at(p, -1, out_state, out_rows, max_rows, out_nrows);
 }
 
 

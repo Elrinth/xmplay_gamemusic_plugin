@@ -367,8 +367,9 @@ static void render_tracker_view(gc_vis_ctx *v, HDC dc, int w, int y_top, int y_b
 			play_idx = k;
 		}
 	}
-	/* Place playhead ~68% down when lookahead exists, or near bottom if live-edge. */
-	if (nrows > 0 && play_idx < nrows - 1)
+	/* Keep playhead bar rock-steady at ~68% down when audible time is active
+	   so rows scroll smoothly through a fixed playhead without jumping. */
+	if (audible_ms >= 0 || (nrows > 0 && play_idx < nrows - 1))
 		play_screen_row = (vis_rows * 2) / 3;
 	else
 		play_screen_row = vis_rows - 1;
@@ -554,12 +555,12 @@ void gc_vis_render(gc_vis_ctx *v, HDC dst, int w, int h,
 			                  : (live->game[0] ? live->game : gc_format_name(live->format));
 			int ms = (audible_ms >= 0) ? audible_ms : live->pos_ms;
 			if (live->track_count > 1) {
-				snprintf(hdr, sizeof hdr, "%s  [%d/%d]  %d:%02d",
+				snprintf(hdr, sizeof hdr, "%s  [%d/%d]  %d:%02d.%d",
 				         title, live->track + 1, live->track_count,
-				         ms / 60000, (ms / 1000) % 60);
+				         ms / 60000, (ms / 1000) % 60, (ms / 100) % 10);
 			} else {
-				snprintf(hdr, sizeof hdr, "%s  %d:%02d",
-				         title, ms / 60000, (ms / 1000) % 60);
+				snprintf(hdr, sizeof hdr, "%s  %d:%02d.%d",
+				         title, ms / 60000, (ms / 100) % 60, (ms / 100) % 10);
 			}
 			SelectObject(dc, v->font_ui_bold);
 			draw_text_clipped(dc, hdr, 6, 1, text_r, 18, RGB(226, 232, 240), DT_LEFT | DT_VCENTER);
