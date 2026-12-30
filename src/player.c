@@ -9,13 +9,140 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
+int gc_nsfplay_has_packed_m666(gc_eng_state *);
+int gc_nsfplay_packed_m666_length_ms(gc_eng_state *, int, int);
 void *m666_open(const unsigned char *, size_t, int);
 void m666_free(void *);
+int m666_length_ms(const void *, int, int);
 void m666_seek(void *, int);
 void m666_mix(void *, float *, int);
+void m666_live_state(const void *, gc_live_state *);
+
+int gc_hz_to_note(double hz)
+{
+	double n;
+	int ni;
+	if (hz < 16.0 || hz > 14000.0)
+		return 0;
+	/* MIDI note: A4 (440 Hz) = 69, C4 = 60. */
+	n = 69.0 + 12.0 * (log(hz / 440.0) / 0.693147180559945309417);
+	ni = (int)floor(n + 0.5);
+	if (ni < 1) ni = 1;
+	if (ni > 127) ni = 127;
+	return ni;
+}
+
+void gc_note_name(int note, char out[4])
+{
+	static const char *names[12] = {
+		"C-", "C#", "D-", "D#", "E-", "F-",
+		"F#", "G-", "G#", "A-", "A#", "B-"
+	};
+	int oct, semi;
+	if (!out)
+		return;
+	if (note == -1) {
+		out[0] = '='; out[1] = '='; out[2] = '='; out[3] = '\0';
+		return;
+	}
+	if (note <= 0 || note > 127) {
+		out[0] = '.'; out[1] = '.'; out[2] = '.'; out[3] = '\0';
+		return;
+	}
+	/* Standard tracker octave convention: MIDI 60 = C-4, MIDI 12 = C-0 */
+	oct = (note / 12) - 1;
+	semi = note % 12;
+	if (oct < 0) oct = 0;
+	if (oct > 9) oct = 9;
+	out[0] = names[semi][0];
+	out[1] = names[semi][1];
+	out[2] = (char)('0' + oct);
+	out[3] = '\0';
+}
+
+void gc_player_format_chips(const gc_info *inf, char *buf, size_t cap)
+{
+	if (!buf || cap == 0)
+		return;
+	buf[0] = '\0';
+	if (!inf)
+		return;
+	if (inf->chips[0]) {
+		size_t n = strlen(inf->chips);
+		if (n >= cap) n = cap - 1;
+		memcpy(buf, inf->chips, n);
+		buf[n] = '\0';
+		return;
+	}
+	switch (inf->format) {
+	case GC_FMT_NSF:
+	case GC_FMT_NSFE:
+	case GC_FMT_NEZ:
+	case GC_FMT_NSZ: {
+		int p = snprintf(buf, cap, "2A03");
+		if (inf->nsf_exp & GC_NSF_FDS)  p += snprintf(buf + p, cap - (size_t)p, " + FDS");
+		if (inf->nsf_exp & GC_NSF_VRC6) p += snprintf(buf + p, cap - (size_t)p, " + VRC6");
+		if (inf->nsf_exp & GC_NSF_VRC7) p += snprintf(buf + p, cap - (size_t)p, " + VRC7");
+		if (inf->nsf_exp & GC_NSF_MMC5) p += snprintf(buf + p, cap - (size_t)p, " + MMC5");
+		if (inf->nsf_exp & GC_NSF_N163) p += snprintf(buf + p, cap - (size_t)p, " + N163");
+		if (inf->nsf_exp & GC_NSF_5B)   p += snprintf(buf + p, cap - (size_t)p, " + 5B");
+		break;
+	}
+	case GC_FMT_GBS:
+	case GC_FMT_GBR:
+		snprintf(buf, cap, "GB DMG (4ch)");
+		break;
+	case GC_FMT_KSS:
+		snprintf(buf, cap, "AY-3-8910 / SCC / YM2413 / Y8950");
+		break;
+	case GC_FMT_HES:
+		snprintf(buf, cap, "HuC6280 PSG (6ch) + ADPCM");
+		break;
+	case GC_FMT_AY:
+	case GC_FMT_CPC:
+		snprintf(buf, cap, "AY-3-8910 (3ch)");
+		break;
+	case GC_FMT_SGC:
+		snprintf(buf, cap, "SN76489 / YM2413");
+		break;
+	case GC_FMT_SPC:
+	case GC_FMT_RSN:
+		snprintf(buf, cap, "SNES SPC700 (8ch DSP)");
+		break;
+	case GC_FMT_VGM:
+	case GC_FMT_VGZ:
+	case GC_FMT_GYM:
+		snprintf(buf, cap, inf->system[0] ? inf->system : "YM2612 / SN76489");
+		break;
+	case GC_FMT_GSF:
+	case GC_FMT_MINIGSF:
+		snprintf(buf, cap, "GBA PSG (4ch) + DirectSound A/B");
+		break;
+	case GC_FMT_USF:
+	case GC_FMT_MINIUSF:
+		snprintf(buf, cap, "N64 RSP + Audio Interface");
+		break;
+	case GC_FMT_2SF:
+	case GC_FMT_MINI2SF:
+		snprintf(buf, cap, "NDS ARM7 SPU (16ch)");
+		break;
+	default:
+		snprintf(buf, cap, inf->system[0] ? inf->system : "Chip");
+		break;
+	}
+}
 struct gc_player {
     void *m666;
+	const gc_eng_ops *dmc2_ops;
+	gc_eng_state *dmc2_eng;
 	const gc_eng_ops *ops;
 	gc_eng_state *eng;
 	gc_format format;
@@ -27,6 +154,7 @@ struct gc_player {
 	int frames_played;
 	int length_ms;
 	int cap_frames;
+	int default_fade_ms;
 	int fade_ms;
 	int silence_ms;          /* post-audio auto-advance only; never TIME */
 	int protect_tagged;
@@ -38,14 +166,277 @@ struct gc_player {
 	int measure_untagged;
 	int defer_cap_ms;
 	int defer_fade_ms;
-	int defer_active;        /* side-engine poll in flight for p->track */
+	int defer_active;        /* side-engine poll in flight for defer_track */
+	int defer_track;         /* 0-based track being measured, or -1 */
 	int length_dirty;
 	int length_dirty_ms;
 	char cache_path[GC_MAX_PATH];
 	char cache_key[GC_MAX_PATH];
 	uint64_t cache_size;
 	int64_t cache_mtime;
+	unsigned char cur_mute[GC_MAX_CHANNELS];
+	gc_live_state live;
+	gc_tracker_row rows[GC_TRACKER_ROWS];
+	gc_ch_status prev_ch[GC_MAX_LIVE_CH];
+	int prev_ch_count;
+	uint8_t chip_peak[GC_MAX_CHIPS];
+	uint8_t ch_peak[GC_MAX_LIVE_CH];
+	int row_head;
+	int row_count;
+	uint32_t row_seq;
+	int live_acc_frames;
+	int tracker_acc_frames;
+	float vu_l, vu_r;
+#ifdef _WIN32
+	CRITICAL_SECTION live_cs;
+	int live_cs_ok;
+#endif
 };
+
+static void live_lock(gc_player *p)
+{
+#ifdef _WIN32
+	if (p && p->live_cs_ok)
+		EnterCriticalSection(&p->live_cs);
+#else
+	(void)p;
+#endif
+}
+
+static void live_unlock(gc_player *p)
+{
+#ifdef _WIN32
+	if (p && p->live_cs_ok)
+		LeaveCriticalSection(&p->live_cs);
+#else
+	(void)p;
+#endif
+}
+
+static void live_reset_tracker(gc_player *p)
+{
+	if (!p)
+		return;
+	live_lock(p);
+	p->row_head = 0;
+	p->row_count = 0;
+	p->row_seq = 0;
+	p->prev_ch_count = 0;
+	p->live_acc_frames = 0;
+	p->tracker_acc_frames = 0;
+	memset(p->prev_ch, 0, sizeof p->prev_ch);
+	memset(p->chip_peak, 0, sizeof p->chip_peak);
+	memset(p->ch_peak, 0, sizeof p->ch_peak);
+	live_unlock(p);
+}
+
+static void live_build_fallback(gc_player *p, gc_live_state *out, float pk_l, float pk_r)
+{
+	int nv, i;
+	uint8_t lv;
+	float pk = pk_l > pk_r ? pk_l : pk_r;
+	if (pk > 1.0f) pk = 1.0f;
+	lv = (uint8_t)(pk * 255.0f);
+	out->chip_count = 1;
+	snprintf(out->chips[0].name, sizeof out->chips[0].name, "%s",
+	         p->info.chips[0] ? p->info.chips : gc_format_name(p->format));
+	out->chips[0].active = lv > 6 ? 1 : 0;
+	out->chips[0].level = lv;
+	out->chips[0].color_id = 0;
+	nv = (p->ops && p->ops->voice_count) ? p->ops->voice_count(p->eng) : 0;
+	if (nv > GC_MAX_LIVE_CH) nv = GC_MAX_LIVE_CH;
+	if (nv > 0) {
+		out->chips[0].ch_count = (uint8_t)nv;
+		out->ch_count = nv;
+		for (i = 0; i < nv; ++i) {
+			const char *vn = p->ops->voice_name ? p->ops->voice_name(p->eng, i) : "";
+			snprintf(out->ch[i].name, sizeof out->ch[i].name, "%s",
+			         (vn && vn[0]) ? vn : "Ch");
+			out->ch[i].chip_idx = 0;
+			out->ch[i].mute_slot = (i < GC_MAX_CHANNELS) ? (int8_t)i : -1;
+			out->ch[i].inst = -1;
+			out->ch[i].vol_raw = 0xFF;
+			out->ch[i].key_on = lv > 6 ? 1 : 0;
+			out->ch[i].vol = lv;
+			out->ch[i].vu = lv;
+		}
+	} else {
+		out->chips[0].ch_count = 2;
+		out->ch_count = 2;
+		snprintf(out->ch[0].name, sizeof out->ch[0].name, "Out L");
+		snprintf(out->ch[1].name, sizeof out->ch[1].name, "Out R");
+		for (i = 0; i < 2; ++i) {
+			uint8_t v = (uint8_t)((i == 0 ? pk_l : pk_r) * 255.0f);
+			out->ch[i].chip_idx = 0;
+			out->ch[i].mute_slot = -1;
+			out->ch[i].inst = -1;
+			out->ch[i].vol_raw = 0xFF;
+			out->ch[i].kind = GC_CH_KIND_PCM;
+			out->ch[i].key_on = v > 6 ? 1 : 0;
+			out->ch[i].vol = v;
+			out->ch[i].vu = v;
+		}
+	}
+}
+
+static void live_capture(gc_player *p, float pk_l, float pk_r, int emit_row)
+{
+	gc_live_state snap;
+	gc_tracker_row row;
+	int i, c, have_eng = 0;
+	if (!p)
+		return;
+	memset(&snap, 0, sizeof snap);
+	if (p->ops && p->ops->live_state)
+		have_eng = p->ops->live_state(p->eng, &snap);
+	if (!have_eng || snap.chip_count <= 0)
+		live_build_fallback(p, &snap, pk_l, pk_r);
+	if (p->m666)
+		m666_live_state(p->m666, &snap);
+	if (p->dmc2_ops && p->dmc2_eng && snap.chip_count < GC_MAX_CHIPS &&
+	    snap.ch_count < GC_MAX_LIVE_CH) {
+		gc_live_state sub;
+		memset(&sub, 0, sizeof sub);
+		if (p->dmc2_ops->live_state && p->dmc2_ops->live_state(p->dmc2_eng, &sub) &&
+		    sub.ch_count >= 5) {
+			int ci = snap.chip_count++;
+			int ch = snap.ch_count++;
+			snprintf(snap.chips[ci].name, sizeof snap.chips[ci].name, "DMC2");
+			snap.chips[ci].ch_count = 1;
+			snap.chips[ci].color_id = 7;
+			snap.ch[ch] = sub.ch[4];
+			snprintf(snap.ch[ch].name, sizeof snap.ch[ch].name, "DMC2");
+			snap.ch[ch].chip_idx = (uint8_t)ci;
+			snap.ch[ch].mute_slot = -1;
+			snap.chips[ci].active = snap.ch[ch].key_on;
+			snap.chips[ci].level = snap.ch[ch].vu;
+		}
+	}
+	if (snap.chip_count > GC_MAX_CHIPS) snap.chip_count = GC_MAX_CHIPS;
+	if (snap.ch_count > GC_MAX_LIVE_CH) snap.ch_count = GC_MAX_LIVE_CH;
+
+	/* Apply mute state + compute smoothed per-channel and per-chip VU meters. */
+	for (c = 0; c < snap.chip_count; ++c) {
+		snap.chips[c].active = 0;
+		snap.chips[c].level = 0;
+	}
+	for (i = 0; i < snap.ch_count; ++i) {
+		gc_ch_status *ch = &snap.ch[i];
+		uint8_t target_vu;
+		int prev_vu = p->ch_peak[i];
+		if (ch->mute_slot >= 0 && ch->mute_slot < GC_MAX_CHANNELS &&
+		    p->cur_mute[ch->mute_slot])
+			ch->muted = 1;
+		if (ch->muted) {
+			ch->key_on = 0;
+			ch->vu = 0;
+		}
+		target_vu = ch->vu ? ch->vu : (ch->key_on ? (ch->vol ? ch->vol : 180) : 0);
+		if (target_vu >= prev_vu)
+			ch->vu = target_vu;
+		else {
+			int dec = prev_vu - 22;
+			ch->vu = (uint8_t)(dec > (int)target_vu ? dec : (int)target_vu);
+		}
+		p->ch_peak[i] = ch->vu;
+		if (ch->chip_idx < (uint8_t)snap.chip_count) {
+			gc_chip_status *cp = &snap.chips[ch->chip_idx];
+			if (ch->key_on && !ch->muted)
+				cp->active = 1;
+			if (ch->vu > cp->level)
+				cp->level = ch->vu;
+		}
+	}
+	for (c = 0; c < snap.chip_count; ++c) {
+		int prev_c = p->chip_peak[c];
+		uint8_t cur_c = snap.chips[c].level;
+		if (cur_c < prev_c) {
+			int dec = prev_c - 18;
+			cur_c = (uint8_t)(dec > (int)cur_c ? dec : (int)cur_c);
+		}
+		snap.chips[c].level = cur_c;
+		p->chip_peak[c] = cur_c;
+		if (cur_c > 12)
+			snap.chips[c].active = 1;
+	}
+
+	snap.valid = 1;
+	snap.format = p->format;
+	snap.engine = p->engine;
+	snap.track = p->track;
+	snap.track_count = p->info.track_count;
+	snap.pos_ms = p->rate > 0 ? (int)((int64_t)p->frames_played * 1000 / p->rate) : 0;
+	snap.length_ms = p->length_ms;
+	memcpy(snap.game, p->info.game, sizeof snap.game);
+	if (p->track >= 0 && p->track < GC_MAX_TRACKS)
+		memcpy(snap.track_title, p->info.tracks[p->track].title, sizeof snap.track_title);
+	gc_player_format_chips(&p->info, snap.chips_str, sizeof snap.chips_str);
+	p->vu_l = pk_l > p->vu_l ? pk_l : p->vu_l * 0.85f + pk_l * 0.15f;
+	p->vu_r = pk_r > p->vu_r ? pk_r : p->vu_r * 0.85f + pk_r * 0.15f;
+	snap.master_l = p->vu_l;
+	snap.master_r = p->vu_r;
+
+	if (emit_row) {
+		memset(&row, 0, sizeof row);
+		row.row_idx = p->row_seq++;
+		row.pos_ms = snap.pos_ms;
+		row.ch_count = snap.ch_count;
+		for (i = 0; i < snap.ch_count; ++i) {
+			const gc_ch_status *cur = &snap.ch[i];
+			const gc_ch_status *prv = (i < p->prev_ch_count) ? &p->prev_ch[i] : NULL;
+			gc_tracker_cell *cell = &row.cells[i];
+			int was_on = prv ? prv->key_on : 0;
+			uint8_t kflags = 0;
+			if (cur->muted) kflags |= GC_CELL_MUTED;
+			if (cur->kind == GC_CH_KIND_NOISE) kflags |= GC_CELL_NOISE;
+			if (cur->kind == GC_CH_KIND_PCM) kflags |= GC_CELL_PCM;
+			cell->note = 0;
+			cell->inst = -1;
+			cell->vol = 0xFF;
+			cell->flags = kflags;
+			if (cur->key_on && !cur->muted) {
+				int is_new = 0;
+				cell->flags |= GC_CELL_KEYON;
+				if (!was_on) {
+					is_new = 1;
+				} else if (cur->kind == GC_CH_KIND_TONE) {
+					if (cur->note > 0 && prv && cur->note != prv->note)
+						is_new = 1;
+				} else {
+					if (prv && ((cur->inst >= 0 && cur->inst != prv->inst) ||
+					            (int)cur->vol > (int)prv->vol + 28))
+						is_new = 1;
+				}
+				if (is_new) {
+					cell->note = (cur->note > 0) ? cur->note : -2;
+					cell->inst = cur->inst;
+					cell->vol = cur->vol_raw;
+					cell->flags |= GC_CELL_TRIGGER;
+				} else {
+					if (prv && cur->inst >= 0 && cur->inst != prv->inst)
+						cell->inst = cur->inst;
+					if (prv && cur->vol_raw != 0xFF && cur->vol_raw != prv->vol_raw)
+						cell->vol = cur->vol_raw;
+				}
+			} else if (was_on) {
+				cell->note = -1; /* === key-off */
+			}
+			p->prev_ch[i] = *cur;
+		}
+		p->prev_ch_count = snap.ch_count;
+	}
+
+	live_lock(p);
+	snap.seq = p->live.seq + 1;
+	p->live = snap;
+	if (emit_row) {
+		p->rows[p->row_head] = row;
+		p->row_head = (p->row_head + 1) % GC_TRACKER_ROWS;
+		if (p->row_count < GC_TRACKER_ROWS)
+			p->row_count++;
+	}
+	live_unlock(p);
+}
 
 static const gc_eng_ops *ops_for(gc_engine e)
 {
@@ -148,13 +539,20 @@ static int dedup_engines(gc_engine *list, int n)
 
 static int file_has_embedded_nsfe_times(const gc_player *p)
 {
+	int i;
 	if (!p)
 		return 0;
-	/* .nsfe (and NSF2 with a time chunk) already store per-track TIME. */
-	if (p->format == GC_FMT_NSFE)
+	/* Only treat the whole file as fully timed if EVERY track already has a tag.
+	   Partial NSFe files (e.g. Akumajou Densetsu.nsfe with 3/28 timed tracks)
+	   must still measure their remaining untagged tracks! */
+	if (p->format == GC_FMT_NSFE ||
+	    (p->info.length_src[0] && strcmp(p->info.length_src, "NSFe") == 0)) {
+		for (i = 0; i < p->info.track_count && i < GC_MAX_TRACKS; ++i) {
+			if (!p->track_tagged[i])
+				return 0;
+		}
 		return 1;
-	if (p->info.length_src[0] && strcmp(p->info.length_src, "NSFe") == 0)
-		return 1;
+	}
 	return 0;
 }
 
@@ -336,6 +734,10 @@ static void apply_measured_length(gc_player *p, int track0, int ms, int live_ok)
 		ms = GC_CAP_MS;
 	if (gc_is_dummy_length_ms(ms))
 		ms += 1;
+	if (p->track_tagged[track0]) {
+		p->track_pending_measure[track0] = 0;
+		return;
+	}
 	if (!length_is_confident(ms)) {
 		/* Fragile / mid-range phrase — keep 10-min default, stop retrying. */
 		p->track_pending_measure[track0] = 0;
@@ -369,18 +771,30 @@ static void apply_measured_length(gc_player *p, int track0, int ms, int live_ok)
 	p->length_dirty_ms = ms;
 }
 
+static void defer_measure_cancel_now(gc_player *p)
+{
+	if (!p)
+		return;
+	if (p->defer_active && p->ops && p->ops->defer_measure_cancel)
+		p->ops->defer_measure_cancel(p->eng);
+	p->defer_active = 0;
+	p->defer_track = -1;
+}
+
 static void defer_measure_start_track(gc_player *p, int track0)
 {
 	if (!p || !p->ops || track0 < 0 || track0 >= GC_MAX_TRACKS)
 		return;
+	/* Always cancel any previous track's in-flight measurement first — even
+	   when track0 is already cached or tagged, otherwise the old track's
+	   result would later overwrite track0's length and poison the cache! */
+	defer_measure_cancel_now(p);
 	if (!p->track_pending_measure[track0] || !p->measure_untagged)
 		return;
-	if (p->ops->defer_measure_cancel)
-		p->ops->defer_measure_cancel(p->eng);
-	p->defer_active = 0;
 	if (p->ops->defer_measure_start &&
 	    p->ops->defer_measure_start(p->eng, track0, p->defer_cap_ms, p->defer_fade_ms)) {
 		p->defer_active = 1;
+		p->defer_track = track0;
 		return;
 	}
 	/* Engines without side-measure: one-track sync measure on first select. */
@@ -406,20 +820,27 @@ static void defer_measure_start_track(gc_player *p, int track0)
 
 static void defer_measure_poll(gc_player *p)
 {
-	int r;
+	int r, trk;
 	if (!p || !p->defer_active || !p->ops || !p->ops->defer_measure_poll)
 		return;
+	if (p->defer_track < 0 || p->defer_track >= GC_MAX_TRACKS ||
+	    p->defer_track != p->track || !p->track_pending_measure[p->defer_track]) {
+		defer_measure_cancel_now(p);
+		return;
+	}
+	trk = p->defer_track;
 	r = p->ops->defer_measure_poll(p->eng);
 	if (r == 0)
 		return;
 	p->defer_active = 0;
+	p->defer_track = -1;
 	if (r > 0) {
 		/* 1.0.10/1.0.11: always attempt live update for confident SFX + loops.
 		   apply_measured_length enforces playhead safety / >=15s loop rule. */
-		apply_measured_length(p, p->track, r, 1);
+		apply_measured_length(p, trk, r, 1);
 	} else {
 		/* Detector gave up — keep 10-min. Clear pending so we do not spin. */
-		p->track_pending_measure[p->track] = 0;
+		p->track_pending_measure[trk] = 0;
 	}
 }
 
@@ -434,9 +855,7 @@ int gc_player_measure_untagged_tracks(gc_player *p, int (*should_cancel)(void))
 		return 0;
 	if (!chip_needs_default_play(p->format) || !p->ops)
 		return 0;
-	if (p->ops->defer_measure_cancel)
-		p->ops->defer_measure_cancel(p->eng);
-	p->defer_active = 0;
+	defer_measure_cancel_now(p);
 	gc_config_defaults(&tmp);
 	tmp.measure_untagged = 1;
 	tmp.untagged_max_sec = p->defer_cap_ms / 1000;
@@ -504,9 +923,26 @@ static void merge_m3u(gc_info *info, const gc_info *m3u)
 			info->tracks[i].duration_ms = m3u->tracks[i].duration_ms;
 		if (m3u->tracks[i].loop_ms > 0)
 			info->tracks[i].loop_ms = m3u->tracks[i].loop_ms;
-		if (m3u->tracks[i].fade_ms > 0)
+		if (m3u->tracks[i].fade_set || m3u->tracks[i].fade_ms > 0) {
 			info->tracks[i].fade_ms = m3u->tracks[i].fade_ms;
+			info->tracks[i].fade_set = 1;
+		}
 	}
+}
+
+static int track_fade_ms(const gc_player *p, int track0)
+{
+	if (!p)
+		return GC_DEFAULT_FADE_MS;
+	if (track0 >= 0 && track0 < GC_MAX_TRACKS) {
+		if (p->info.length_src[0] && !strcmp(p->info.length_src, "PSF tag"))
+			return p->info.tracks[track0].fade_ms;
+		if (p->info.tracks[track0].fade_set)
+			return p->info.tracks[track0].fade_ms;
+		if (p->info.tracks[track0].fade_ms > 0)
+			return p->info.tracks[track0].fade_ms;
+	}
+	return p->default_fade_ms;
 }
 
 static int try_open(gc_player *p, const unsigned char *data, size_t len,
@@ -549,13 +985,13 @@ static int try_open(gc_player *p, const unsigned char *data, size_t len,
 			p->length_ms = ops->length_ms(st, p->track);
 		if (gc_is_dummy_length_ms(p->length_ms))
 			p->length_ms = 0;
-		p->fade_ms = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
+		p->default_fade_ms = cfg ? cfg->fade_ms : GC_DEFAULT_FADE_MS;
+		if (p->default_fade_ms < 0)
+			p->default_fade_ms = 0;
+		p->fade_ms = track_fade_ms(p, p->track);
 		p->silence_ms = cfg ? cfg->fatso_silence_ms : 1200;
 		p->protect_tagged = cfg ? cfg->fatso_no_silence_if_time : 1;
 		reset_silence_state(p);
-		/* PSF-style: fade tag 0 is a natural ending — do not fade silence. */
-		if (p->info.length_src[0] && !strcmp(p->info.length_src, "PSF tag"))
-			p->fade_ms = p->info.tracks[p->track].fade_ms;
 		if (p->length_ms <= 0)
 			p->cap_frames = (int)((int64_t)GC_CAP_MS * p->rate / 1000);
 		else
@@ -566,6 +1002,74 @@ static int try_open(gc_player *p, const unsigned char *data, size_t len,
 		return 1;
 	}
 	return 0;
+}
+
+/* Optional sibling <file>.nsf.dmc2 companion for Mapper 666 NSFs without an
+   embedded NSF2 m666 chunk. Played in lockstep alongside the main NSF. */
+static void try_open_dmc2_companion(gc_player *p, const gc_vfs *vfs,
+                                    const char *music_name, const gc_config *cfg)
+{
+	char side_name[GC_MAX_PATH + 8];
+	const gc_vfs_file *vf = NULL;
+	unsigned char *disk_buf = NULL;
+	size_t disk_len = 0;
+	const unsigned char *buf = NULL;
+	size_t len = 0;
+	const gc_eng_ops *ops;
+	gc_config sub_cfg;
+	gc_eng_state *st;
+	if (!p || !music_name || !music_name[0])
+		return;
+	snprintf(side_name, sizeof side_name, "%s.dmc2", music_name);
+	if (vfs)
+		vf = gc_vfs_find(vfs, side_name);
+	if (vf && vf->data && vf->len >= 128) {
+		buf = vf->data;
+		len = vf->len;
+	} else if (vfs && gc_vfs_load_dir_file(vfs, side_name, &disk_buf, &disk_len)) {
+		buf = disk_buf;
+		len = disk_len;
+	} else {
+		FILE *f = fopen(side_name, "rb");
+		if (f) {
+			if (fseek(f, 0, SEEK_END) == 0) {
+				long sz = ftell(f);
+				if (sz >= 128 && (size_t)sz <= GC_MAX_MODULE) {
+					rewind(f);
+					disk_buf = (unsigned char *)malloc((size_t)sz);
+					if (disk_buf && fread(disk_buf, 1, (size_t)sz, f) == (size_t)sz) {
+						buf = disk_buf;
+						len = (size_t)sz;
+					} else {
+						free(disk_buf);
+						disk_buf = NULL;
+					}
+				}
+			}
+			fclose(f);
+		}
+	}
+	if (!buf || len < 128 || memcmp(buf, "NESM\x1a", 5) != 0) {
+		free(disk_buf);
+		return;
+	}
+	sub_cfg = *cfg;
+	sub_cfg.measure_untagged = 0;
+	sub_cfg.auto_normalize = 0;
+	ops = (p->ops && p->ops->can_open && p->ops->can_open(GC_FMT_NSF))
+	          ? p->ops : gc_eng_nsfplay();
+	st = (ops && ops->open) ? ops->open(buf, len, p->rate, &sub_cfg) : NULL;
+	if (!st && ops != gc_eng_nsfplay()) {
+		ops = gc_eng_nsfplay();
+		st = (ops && ops->open) ? ops->open(buf, len, p->rate, &sub_cfg) : NULL;
+	}
+	if (st) {
+		if (ops->set_track)
+			ops->set_track(st, 0);
+		p->dmc2_ops = ops;
+		p->dmc2_eng = st;
+	}
+	free(disk_buf);
 }
 
 gc_player *gc_player_open(const unsigned char *data, size_t len,
@@ -680,7 +1184,16 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		gc_vfs_free(&vfs);
 		return NULL;
 	}
+	p->defer_track = -1;
+#ifdef _WIN32
+	InitializeCriticalSection(&p->live_cs);
+	p->live_cs_ok = 1;
+#endif
 	if (!try_open(p, use, use_len, fmt, &local)) {
+#ifdef _WIN32
+		if (p->live_cs_ok)
+			DeleteCriticalSection(&p->live_cs);
+#endif
 		free(p);
 		free(unpacked);
 		free(zip_music.data);
@@ -689,6 +1202,28 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		return NULL;
 	}
 	p->m666 = fmt == GC_FMT_NSF ? m666_open(use, use_len, p->rate) : NULL;
+	if (fmt == GC_FMT_NSF && !p->m666 &&
+	    !(p->ops == gc_eng_nsfplay() && gc_nsfplay_has_packed_m666(p->eng)))
+		try_open_dmc2_companion(p, &vfs, music_name && music_name[0] ? music_name : filename, &local);
+	if (fmt == GC_FMT_NSF && p->info.track_count == 1 &&
+	    p->info.tracks[0].duration_ms <= 0) {
+		int m6_ms = 0;
+		int loops = local.loop_count > 0 ? local.loop_count : GC_DEFAULT_LOOPS;
+		int fade = local.fade_ms >= 0 ? local.fade_ms : GC_DEFAULT_FADE_MS;
+		if (p->m666)
+			m6_ms = m666_length_ms(p->m666, loops, fade);
+		else if (p->ops == gc_eng_nsfplay() && gc_nsfplay_has_packed_m666(p->eng))
+			m6_ms = gc_nsfplay_packed_m666_length_ms(p->eng, loops, fade);
+		if (m6_ms >= GC_M3U_MIN_MS) {
+			if (m6_ms > GC_CAP_MS)
+				m6_ms = GC_CAP_MS;
+			if (gc_is_dummy_length_ms(m6_ms))
+				m6_ms += 1;
+			p->info.tracks[0].duration_ms = m6_ms;
+			if (!p->info.length_src[0] || !strcmp(p->info.length_src, "unknown"))
+				snprintf(p->info.length_src, sizeof p->info.length_src, "M666");
+		}
+	}
 	if (have_m3u) {
 		if (!local.use_tag_length) {
 			int i;
@@ -697,8 +1232,7 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		}
 		merge_m3u(&p->info, &m3u_info);
 		gc_info_apply_loops(&p->info, local.loop_count);
-		if (p->info.tracks[p->track].fade_ms > 0)
-			p->fade_ms = p->info.tracks[p->track].fade_ms;
+		p->fade_ms = track_fade_ms(p, p->track);
 	}
 	if (have_m3u && local.use_tag_length && p->info.tracks[p->track].duration_ms > 0) {
 		p->length_ms = p->info.tracks[p->track].duration_ms;
@@ -732,6 +1266,22 @@ gc_player *gc_player_open(const unsigned char *data, size_t len,
 		snprintf(p->info.length_src, sizeof p->info.length_src, "embedded/tag");
 	else if (p->length_ms <= 0 && !p->info.length_src[0])
 		snprintf(p->info.length_src, sizeof p->info.length_src, "unknown");
+	{
+		char chbuf[160];
+		gc_player_format_chips(&p->info, chbuf, sizeof chbuf);
+		if (p->m666 || (p->ops == gc_eng_nsfplay() && gc_nsfplay_has_packed_m666(p->eng))) {
+			if (!strstr(chbuf, "M666")) {
+				size_t cl = strlen(chbuf);
+				snprintf(chbuf + cl, sizeof chbuf - cl, "%sMapper 666", cl ? " + " : "");
+			}
+		}
+		if (p->dmc2_eng && !strstr(chbuf, "DMC2")) {
+			size_t cl = strlen(chbuf);
+			snprintf(chbuf + cl, sizeof chbuf - cl, "%sDMC2", cl ? " + " : "");
+		}
+		snprintf(p->info.chips, sizeof p->info.chips, "%s", chbuf);
+	}
+	live_capture(p, 0.0f, 0.0f, 0);
 	free(unpacked);
 	free(zip_music.data);
 	free(zip_m3u.data);
@@ -744,8 +1294,14 @@ void gc_player_close(gc_player *p)
 	if (!p)
 		return;
 	m666_free(p->m666);
+	if (p->dmc2_ops && p->dmc2_ops->close && p->dmc2_eng)
+		p->dmc2_ops->close(p->dmc2_eng);
 	if (p->ops && p->ops->close)
 		p->ops->close(p->eng);
+#ifdef _WIN32
+	if (p->live_cs_ok)
+		DeleteCriticalSection(&p->live_cs);
+#endif
 	free(p);
 }
 
@@ -766,13 +1322,16 @@ int gc_player_set_track(gc_player *p, int track0)
 	if (p->ops->set_track(p->eng, track0) != 0)
 		return -1;
 	p->track = track0;
+	defer_measure_cancel_now(p);
+	p->length_dirty = 0;
+	p->length_dirty_ms = 0;
 	m666_seek(p->m666,0);
+	if (p->dmc2_ops && p->dmc2_ops->set_track && p->dmc2_eng)
+		p->dmc2_ops->set_track(p->dmc2_eng, 0);
 	p->frames_played = 0;
 	reset_silence_state(p);
-	if (p->info.length_src[0] && !strcmp(p->info.length_src, "PSF tag"))
-		p->fade_ms = p->info.tracks[track0].fade_ms;
-	else if (p->info.tracks[track0].fade_ms > 0)
-		p->fade_ms = p->info.tracks[track0].fade_ms;
+	live_reset_tracker(p);
+	p->fade_ms = track_fade_ms(p, track0);
 	p->length_ms = p->info.tracks[track0].duration_ms;
 	if (gc_is_dummy_length_ms(p->length_ms))
 		p->length_ms = 0;
@@ -852,6 +1411,20 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 		}
 	}
 	m666_mix(p->m666, stereo, got);
+	if (p->dmc2_ops && p->dmc2_ops->render && p->dmc2_eng && got > 0) {
+		float tmp[1024];
+		int done = 0;
+		while (done < got) {
+			int chunk = got - done;
+			int n, i;
+			if (chunk > 512)
+				chunk = 512;
+			n = p->dmc2_ops->render(p->dmc2_eng, tmp, chunk);
+			for (i = 0; i < n * 2; ++i)
+				stereo[done * 2 + i] += tmp[i];
+			done += chunk;
+		}
+	}
 	/* Live silence-cut: OFF for NSF family (always — deferred lengths), and
 	   OFF for any untagged chip placeholder / pending measure. Deferred
 	   measure owns SFX silence-ends (live SetLength in 1.0.10). Never EOF early. */
@@ -904,15 +1477,20 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 			}
 		}
 	}
-	/* Short fade in the last fade_ms of a known length. */
+	/* Short fade in the last fade_ms of a known length.
+	   Safety clamp: never allow a bogus/oversized fade to span the whole song. */
 	if (p->length_ms > 0 && p->fade_ms > 0) {
 		int i;
+		int efade = p->fade_ms;
 		int played_ms = (int)((int64_t)p->frames_played * 1000 / p->rate);
-		int fade_start = p->length_ms - p->fade_ms;
+		int fade_start;
+		if (p->length_ms > 1500 && efade > p->length_ms / 2)
+			efade = p->length_ms / 2;
+		fade_start = p->length_ms - efade;
 		for (i = 0; i < got; ++i) {
 			int t = played_ms + (int)((int64_t)i * 1000 / p->rate);
 			if (t > fade_start) {
-				float a = (float)(p->length_ms - t) / (float)p->fade_ms;
+				float a = (float)(p->length_ms - t) / (float)efade;
 				if (a < 0.0f) a = 0.0f;
 				if (a > 1.0f) a = 1.0f;
 				stereo[i * 2] *= a;
@@ -922,6 +1500,32 @@ int gc_player_process(gc_player *p, float *stereo, int frames)
 	}
 	gc_volume_process(&p->vol, stereo, got);
 	p->frames_played += got;
+	{
+		float pk_l = 0.0f, pk_r = 0.0f;
+		int i;
+		int live_step = p->rate > 0 ? p->rate / 40 : 1200;
+		int row_step = p->rate > 0 ? p->rate / 20 : 2400;
+		if (live_step < 256) live_step = 256;
+		if (row_step < 512) row_step = 512;
+		for (i = 0; i < got; ++i) {
+			float l = stereo[i * 2];
+			float r = stereo[i * 2 + 1];
+			if (l < 0) l = -l;
+			if (r < 0) r = -r;
+			if (l > pk_l) pk_l = l;
+			if (r > pk_r) pk_r = r;
+		}
+		p->live_acc_frames += got;
+		p->tracker_acc_frames += got;
+		if (p->tracker_acc_frames >= row_step) {
+			p->tracker_acc_frames %= row_step;
+			p->live_acc_frames = 0;
+			live_capture(p, pk_l, pk_r, 1);
+		} else if (p->live_acc_frames >= live_step) {
+			p->live_acc_frames = 0;
+			live_capture(p, pk_l, pk_r, 0);
+		}
+	}
 	return got;
 }
 
@@ -936,8 +1540,11 @@ int gc_player_seek_ms(gc_player *p, int ms)
 	if (r < 0)
 		return -1;
 	m666_seek(p->m666, ms);
+	if (p->dmc2_ops && p->dmc2_ops->seek_ms && p->dmc2_eng)
+		p->dmc2_ops->seek_ms(p->dmc2_eng, ms);
 	p->frames_played = (int)((int64_t)ms * p->rate / 1000);
 	reset_silence_state(p);
+	live_reset_tracker(p);
 	return r;
 }
 
@@ -983,12 +1590,39 @@ void gc_player_apply_mute(gc_player *p, const gc_config *cfg)
 	int i;
 	if (!p || !p->ops || !cfg)
 		return;
-	for (i = 0; i < GC_MAX_CHANNELS; ++i)
+	for (i = 0; i < GC_MAX_CHANNELS; ++i) {
+		p->cur_mute[i] = cfg->mute[i] ? 1 : 0;
 		level[i] = cfg->mute[i] ? 0.0f : (float)cfg->chan_vol[i] / 255.0f;
+	}
 	if (p->ops->set_mixer)
 		p->ops->set_mixer(p->eng, cfg);
 	else if (p->ops->set_mute)
 		p->ops->set_mute(p->eng, cfg->mute, level);
+}
+
+int gc_player_get_live(gc_player *p, gc_live_state *out_state,
+                       gc_tracker_row *out_rows, int max_rows, int *out_nrows)
+{
+	int n, start, i;
+	if (out_nrows)
+		*out_nrows = 0;
+	if (!p)
+		return 0;
+	live_lock(p);
+	if (out_state)
+		*out_state = p->live;
+	if (out_rows && max_rows > 0 && p->row_count > 0) {
+		n = p->row_count;
+		if (n > max_rows)
+			n = max_rows;
+		start = (p->row_head - n + GC_TRACKER_ROWS) % GC_TRACKER_ROWS;
+		for (i = 0; i < n; ++i)
+			out_rows[i] = p->rows[(start + i) % GC_TRACKER_ROWS];
+		if (out_nrows)
+			*out_nrows = n;
+	}
+	live_unlock(p);
+	return 1;
 }
 
 

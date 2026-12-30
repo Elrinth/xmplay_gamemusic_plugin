@@ -180,6 +180,11 @@ BLARGG_EXPORT int gme_voice_count( Music_Emu const* );
 /* Name of voice i, from 0 to gme_voice_count() - 1 */
 BLARGG_EXPORT const char* gme_voice_name( Music_Emu const*, int i );
 
+/* Live SNES SPC-700 DSP voice snapshot (returns 1 if emu is Spc_Emu, else 0). */
+BLARGG_EXPORT int gme_spc_voice_state( Music_Emu const*, int voice,
+                                       int* pitch, int* env, int* srcn,
+                                       int* vol, int* key_on );
+
 /* Mute/unmute voice i, where voice 0 is first voice */
 BLARGG_EXPORT void gme_mute_voice( Music_Emu*, int index, int mute );
 

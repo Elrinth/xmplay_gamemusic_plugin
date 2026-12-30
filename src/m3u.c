@@ -53,30 +53,99 @@ static const char *basename_of(const char *path)
 	return s;
 }
 
+static void copy_trim_unescape(char *dst, size_t cap, const char *src, size_t n,
+                               int unescape_bs)
+{
+	size_t a, b, i, w = 0;
+	if (!dst || cap == 0)
+		return;
+	dst[0] = '\0';
+	if (!src)
+		return;
+	a = 0;
+	while (a < n && (src[a] == ' ' || src[a] == '\t'))
+		a++;
+	b = n;
+	while (b > a && (src[b - 1] == ' ' || src[b - 1] == '\t' || src[b - 1] == '\r'))
+		b--;
+	for (i = a; i < b && w + 1 < cap; ++i) {
+		if (src[i] == '\\' && i + 1 < b) {
+			if (src[i + 1] == ',' || (unescape_bs && src[i + 1] == '\\')) {
+				dst[w++] = src[++i];
+				continue;
+			}
+		}
+		dst[w++] = src[i];
+	}
+	dst[w] = '\0';
+}
+
 /* NEZplug / nsfe2m3u playlist times:
    1 field = seconds (possibly fractional),
    2 fields = M:SS[.frac],
-   3 fields = H:MM:SS[.frac]  — NOT min:sec:ms (that made 0:02:09 → ~2s). */
+   3 fields = H:MM:SS[.frac]  — NOT min:sec:ms (that made 0:02:09 → ~2s).
+   Strict: reject any trailing/non-time garbage such as " 5]". */
+static int parse_mmss_slice(const char *s, size_t n, int *valid_out)
+{
+	char tmp[64];
+	size_t a = 0, b = n, len, k;
+	int colons = 0, digits = 0;
+	double v0 = 0.0, v1 = 0.0, v2 = 0.0;
+	char extra = 0;
+	if (valid_out)
+		*valid_out = 0;
+	if (!s || n == 0)
+		return 0;
+	while (a < b && (s[a] == ' ' || s[a] == '\t'))
+		a++;
+	while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+		b--;
+	len = b - a;
+	if (len == 0 || len >= sizeof tmp)
+		return 0;
+	for (k = 0; k < len; ++k) {
+		char ch = s[a + k];
+		if (ch >= '0' && ch <= '9') {
+			digits++;
+		} else if (ch == ':') {
+			colons++;
+			if (colons > 2)
+				return 0;
+		} else if (ch == '.') {
+			/* allowed */
+		} else {
+			return 0;
+		}
+		tmp[k] = ch;
+	}
+	if (!digits)
+		return 0;
+	tmp[len] = '\0';
+	if (colons == 0) {
+		if (sscanf(tmp, "%lf%c", &v0, &extra) != 1 || v0 < 0.0)
+			return 0;
+		if (valid_out) *valid_out = 1;
+		return (int)(v0 * 1000.0 + 0.5);
+	}
+	if (colons == 1) {
+		if (sscanf(tmp, "%lf:%lf%c", &v0, &v1, &extra) != 2 || v0 < 0.0 || v1 < 0.0)
+			return 0;
+		if (valid_out) *valid_out = 1;
+		return (int)((v0 * 60.0 + v1) * 1000.0 + 0.5);
+	}
+	if (sscanf(tmp, "%lf:%lf:%lf%c", &v0, &v1, &v2, &extra) != 3 ||
+	    v0 < 0.0 || v1 < 0.0 || v2 < 0.0)
+		return 0;
+	if (valid_out) *valid_out = 1;
+	return (int)((v0 * 3600.0 + v1 * 60.0 + v2) * 1000.0 + 0.5);
+}
+
 int gc_parse_mmss(const char *s)
 {
-	double a = 0.0, b = 0.0, c = 0.0;
-	int n;
+	int ok = 0;
 	if (!s || !s[0])
 		return 0;
-	while (*s == ' ' || *s == '\t')
-		s++;
-	if (!strchr(s, ':')) {
-		/* plain seconds, e.g. "12" or "2.5" / EXTINF */
-		return (int)(atof(s) * 1000.0 + 0.5);
-	}
-	n = sscanf(s, "%lf:%lf:%lf", &a, &b, &c);
-	if (n == 3)
-		return (int)((a * 3600.0 + b * 60.0 + c) * 1000.0 + 0.5);
-	if (n == 2)
-		return (int)((a * 60.0 + b) * 1000.0 + 0.5);
-	if (n == 1)
-		return (int)(a * 1000.0 + 0.5);
-	return 0;
+	return parse_mmss_slice(s, strlen(s), &ok);
 }
 
 static int path_ieq(const char *a, const char *b)
@@ -172,12 +241,18 @@ int gc_m3u_parse(const char *text, size_t len, const char *music_name, gc_info *
 			continue;
 		}
 
-		/* file::TYPE,track,title,time[,loop,fade]  or  file,track,title,time */
+		/* file::TYPE,track,title,time[,loop,fade[,loop_count]]
+		   Respect NEZplug/nsfe2m3u backslash-escaped commas (\,). */
 		p = line;
 		{
 			size_t k;
 			for (k = 0; k < line_len; ++k) {
-				if (p[k] == ',' && ncomma < 7)
+				if (p[k] == '\\' && k + 1 < line_len &&
+				    (p[k + 1] == ',' || p[k + 1] == '\\')) {
+					k++;
+					continue;
+				}
+				if (p[k] == ',' && ncomma < 8)
 					comma[ncomma++] = p + k;
 			}
 		}
@@ -193,64 +268,84 @@ int gc_m3u_parse(const char *text, size_t len, const char *music_name, gc_info *
 				}
 			}
 			if (sep) {
-				copy_trim(file, sizeof file, p, (size_t)(sep - p));
+				copy_trim_unescape(file, sizeof file, p, (size_t)(sep - p), 0);
 				{
 					const char *t = sep + 2;
 					const char *end = ncomma ? comma[0] : p + line_len;
 					copy_trim(type, sizeof type, t, (size_t)(end - t));
 				}
 			} else if (ncomma) {
-				copy_trim(file, sizeof file, p, (size_t)(comma[0] - p));
+				copy_trim_unescape(file, sizeof file, p, (size_t)(comma[0] - p), 0);
 			} else {
-				copy_trim(file, sizeof file, p, line_len);
+				copy_trim_unescape(file, sizeof file, p, line_len, 0);
 			}
 		}
 
-		if (ncomma >= 1)
-			track = atoi(comma[0] + 1);
-		if (ncomma >= 2) {
-			const char *ts = comma[1] + 1;
-			const char *te = (ncomma >= 3) ? comma[2] : p + line_len;
-			copy_trim(title, sizeof title, ts, (size_t)(te - ts));
-		}
-		if (ncomma >= 3)
-			duration = gc_parse_mmss(comma[2] + 1);
-		/* file::TYPE,track,title,time[,loop,fade] */
-		if (ncomma >= 4) {
-			const char *ls = comma[3] + 1;
-			if (ls[0] && ls[0] != '-' && ls[0] != ' ')
-				loop_ms = gc_parse_mmss(ls);
-		}
-		if (ncomma >= 5)
-			fade = gc_parse_mmss(comma[4] + 1);
-		if (gc_is_dummy_length_ms(duration))
-			duration = 0;
-		if (duration > 0 && fade > 0)
-			duration += fade;
-
-		if (music_name && music_name[0] && file[0] && !name_matches(file, music_name))
-			continue;
-		matched = 1;
-
 		{
-			int idx = (track > 0) ? (track - 1) : count;
-			if (idx < 0)
-				idx = 0;
-			if (idx >= GC_MAX_TRACKS)
+			int fade_ok = 0;
+			const char *line_end = p + line_len;
+			if (ncomma >= 1)
+				track = atoi(comma[0] + 1);
+			if (ncomma >= 2) {
+				const char *ts = comma[1] + 1;
+				const char *te = (ncomma >= 3) ? comma[2] : line_end;
+				copy_trim_unescape(title, sizeof title, ts, (size_t)(te - ts), 1);
+			}
+			if (ncomma >= 3) {
+				const char *ds = comma[2] + 1;
+				const char *de = (ncomma >= 4) ? comma[3] : line_end;
+				int dok = 0;
+				duration = parse_mmss_slice(ds, (size_t)(de - ds), &dok);
+				if (!dok)
+					duration = 0;
+			}
+			/* file::TYPE,track,title,time[,loop,fade] */
+			if (ncomma >= 4) {
+				const char *ls = comma[3] + 1;
+				const char *le = (ncomma >= 5) ? comma[4] : line_end;
+				int lok = 0;
+				loop_ms = parse_mmss_slice(ls, (size_t)(le - ls), &lok);
+				if (!lok)
+					loop_ms = 0;
+			}
+			if (ncomma >= 5) {
+				const char *fs = comma[4] + 1;
+				const char *fe = (ncomma >= 6) ? comma[5] : line_end;
+				fade = parse_mmss_slice(fs, (size_t)(fe - fs), &fade_ok);
+				if (!fade_ok)
+					fade = 0;
+			}
+			if (gc_is_dummy_length_ms(duration))
+				duration = 0;
+			if (duration > 0 && fade_ok && fade > 0)
+				duration += fade;
+
+			if (music_name && music_name[0] && file[0] && !name_matches(file, music_name))
 				continue;
-			if (title[0])
-				memcpy(out->tracks[idx].title, title, sizeof out->tracks[idx].title);
-			if (duration > 0)
-				out->tracks[idx].duration_ms = duration;
-			if (loop_ms > 0)
-				out->tracks[idx].loop_ms = loop_ms;
-			if (fade > 0)
-				out->tracks[idx].fade_ms = fade;
-			if (idx + 1 > count)
-				count = idx + 1;
-			if (out->start_track == 0 && track > 0)
-				out->start_track = track - 1;
-			(void)type;
+			matched = 1;
+
+			{
+				int idx = (track > 0) ? (track - 1) : count;
+				if (idx < 0)
+					idx = 0;
+				if (idx >= GC_MAX_TRACKS)
+					continue;
+				if (title[0])
+					memcpy(out->tracks[idx].title, title, sizeof out->tracks[idx].title);
+				if (duration > 0)
+					out->tracks[idx].duration_ms = duration;
+				if (loop_ms > 0)
+					out->tracks[idx].loop_ms = loop_ms;
+				if (fade_ok) {
+					out->tracks[idx].fade_ms = fade;
+					out->tracks[idx].fade_set = 1;
+				}
+				if (idx + 1 > count)
+					count = idx + 1;
+				if (out->start_track == 0 && track > 0)
+					out->start_track = track - 1;
+				(void)type;
+			}
 		}
 	}
 

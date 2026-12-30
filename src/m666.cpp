@@ -1,7 +1,9 @@
 // Optional Mapper 666 metadata in single-track NSF2 files.
 // Standard NSF programs still go through the selected NSF engine.
-#include "M666AudioV3.h"
+#include "M666Fast.h"
+#include "gamechip.h"
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <algorithm>
@@ -43,9 +45,10 @@ struct Extra {
     void mix(float* out,int n) {
         while(n-->0) {
             frac+=1789773;
-            while(frac>=rate) { chip.tick(pcm);frac-=rate; }
+            m666Clock(chip, pcm, unsigned(frac / rate));
+            frac %= rate;
             if(out) {
-                float v=chip.music.output()*0.00155f+chip.drum.output()*0.00105f+chip.held*0.00058f;
+                float v=m666Sample(chip, pcm);
                 out[0]+=v;out[1]+=v;out+=2;
             }
             acc+=1000000;
@@ -73,7 +76,7 @@ extern "C" void* m666_open(const unsigned char* p,size_t size,int rate) {
         const uint8_t* list=a+24+1280+kit;
         for(uint32_t i=0;i<count;++i) {
             const uint8_t* e=list+6*i;
-            if(le(e)>=frames || (i && le(e-6)>le(e)) || e[4]<0xca || e[4]>0xec) return nullptr;
+            if(le(e)>=frames || (i && le(e-6)>le(e)) || e[4]<0xc0 || e[4]>0xec) return nullptr;
         }
         uint32_t us=p[110]+256u*p[111];
         if(us<1000) us=1000000/hz;
@@ -87,6 +90,23 @@ extern "C" void* m666_open(const unsigned char* p,size_t size,int rate) {
     return nullptr;
 }
 extern "C" void m666_free(void* v) {delete static_cast<Extra*>(v);}
+extern "C" int m666_length_ms(const void* v, int loops, int fade_ms) {
+    if (!v) return 0;
+    const auto& x = *static_cast<const Extra*>(v);
+    if (!x.end || !x.rate || !x.period) return 0;
+    uint64_t tick_us = x.period / x.rate;
+    if (!tick_us) return 0;
+    uint64_t total_frames = x.end;
+    int tail = 500;
+    if (x.loop < x.end) {
+        if (loops < 1) loops = 1;
+        total_frames = uint64_t(x.end) + uint64_t(loops - 1) * uint64_t(x.end - x.loop);
+        tail = fade_ms > 0 ? fade_ms : 0;
+    }
+    uint64_t ms = (total_frames * tick_us) / 1000 + uint64_t(tail);
+    if (ms > 3600000ULL) ms = 3600000ULL;
+    return int(ms);
+}
 extern "C" void m666_mix(void* v,float* out,int n) {
     if(v && n>0) static_cast<Extra*>(v)->mix(out,n);
 }
@@ -107,4 +127,71 @@ extern "C" void m666_seek(void* v,int ms) {
         x.mix(nullptr,n);
         samples-=n;
     }
+}
+
+extern "C" void m666_append_audio_v3(const M666AudioV3 *chip, gc_live_state *out) {
+    if (!chip || !out) return;
+    if (out->chip_count >= GC_MAX_CHIPS) return;
+    int ci = out->chip_count++;
+    snprintf(out->chips[ci].name, sizeof out->chips[ci].name, "M666");
+    out->chips[ci].color_id = 7;
+    int added = 0;
+
+    auto add = [&](const char *nm, uint8_t kind, int key, double hz, int vol255, int vraw, int inst) {
+        if (out->ch_count >= GC_MAX_LIVE_CH) return;
+        gc_ch_status *c = &out->ch[out->ch_count++];
+        memset(c, 0, sizeof *c);
+        snprintf(c->name, sizeof c->name, "%s", nm);
+        c->chip_idx = (uint8_t)ci;
+        c->mute_slot = -1;
+        c->kind = kind;
+        c->key_on = key ? 1 : 0;
+        c->note = (kind == GC_CH_KIND_TONE && key && hz > 0.0) ? (int16_t)gc_hz_to_note(hz) : 0;
+        c->freq_hz = (key && hz > 0.0 && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+        if (vol255 < 0) vol255 = 0;
+        if (vol255 > 255) vol255 = 255;
+        c->vol = (uint8_t)vol255;
+        c->vol_raw = (vraw >= 0 && vraw <= 127) ? (uint8_t)vraw : 0xFF;
+        c->inst = (int16_t)inst;
+        c->vu = key ? (uint8_t)vol255 : 0;
+        added++;
+    };
+
+    /* FX DMC */
+    {
+        int on = chip->fxActive && chip->fx.left > 0;
+        int v = on ? ((int)chip->fx.gain * 16) : 0;
+        double hz = chip->fx.period ? (1789773.0 / (double)chip->fx.period) : 0.0;
+        add("M6FX", GC_CH_KIND_PCM, on, hz, v, chip->fx.gain, chip->fx.page);
+    }
+    /* DMC2 bass / music */
+    {
+        int on = chip->music.left > 0 && chip->music.gain > 0;
+        int v = on ? ((int)chip->music.gain * 17) : 0;
+        double hz = chip->music.period ? (1789773.0 / (double)chip->music.period) : 0.0;
+        add("DMC2", GC_CH_KIND_PCM, on, hz, v, chip->music.gain, chip->music.page);
+    }
+    /* DMC3 drum accent */
+    {
+        int on = chip->enabled && chip->drum.left > 0 && chip->drum.gain > 0;
+        int v = on ? ((int)chip->drum.gain * 17) : 0;
+        double hz = chip->drum.period ? (1789773.0 / (double)chip->drum.period) : 0.0;
+        add("DMC3", GC_CH_KIND_PCM, on, hz, v, chip->drum.gain, chip->drum.page);
+    }
+    /* Wave A & Wave B */
+    for (int w = 0; w < 2; ++w) {
+        const auto &wv = chip->wave[w];
+        int on = chip->enabled && wv.env > 0 && (wv.ctrl & 15) > 0 && wv.step > 0;
+        double hz = (1789773.0 / 56.0) * ((double)wv.step / 65536.0);
+        int v = on ? (((int)(wv.ctrl & 15) * (int)wv.env) / 15) : 0;
+        add(w == 0 ? "WavA" : "WavB", GC_CH_KIND_TONE, on, hz, v,
+            (int)(wv.ctrl & 15), (int)wv.depth);
+    }
+    out->chips[ci].ch_count = (uint8_t)added;
+}
+
+extern "C" void m666_live_state(const void *v, gc_live_state *out) {
+    if (!v || !out) return;
+    const auto &x = *static_cast<const Extra *>(v);
+    m666_append_audio_v3(&x.chip, out);
 }

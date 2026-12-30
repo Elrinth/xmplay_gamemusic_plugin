@@ -157,10 +157,17 @@ static void sndreset(void *ctx, Uint32 clock, Uint32 freq)
 	sndp->majutushida = LOG_KEYOFF;
 }
 
+static SCCSOUND *sndpr;
+Uint32 (*ioview_ioread_DEV_SCC)(Uint32 a);
+
 static void sndrelease(void *ctx)
 {
 	SCCSOUND *sndp = ctx;
 	if (sndp) {
+		if (sndpr == sndp) {
+			sndpr = 0;
+			ioview_ioread_DEV_SCC = 0;
+		}
 		if (sndp->logtbl) sndp->logtbl->release(sndp->logtbl->ctx);
 		XFREE(sndp);
 	}
@@ -168,9 +175,7 @@ static void sndrelease(void *ctx)
 
 static void setinst(void *ctx, Uint32 n, void *p, Uint32 l){}
 
-//偙偙偐傜儗僕僗僞價儏傾乕愝掕
-static SCCSOUND *sndpr;
-Uint32 (*ioview_ioread_DEV_SCC)(Uint32 a);
+//銇撱亾銇嬨倝銉偢銈广偪銉撱儱銈€兗瑷畾
 static Uint32 ioview_ioread_bf(Uint32 a){
 	if(a<=0x9f)
 		return sndpr->ch[(a&0xe0)>>5].tonereg[a&0x1f];
@@ -178,7 +183,7 @@ static Uint32 ioview_ioread_bf(Uint32 a){
 		return sndpr->regs[a&0xf];
 	return 0x100;
 }
-//偙偙傑偱儗僕僗僞價儏傾乕愝掕
+//銇撱亾銇俱仹銉偢銈广偪銉撱儱銈€兗瑷畾
 
 KMIF_SOUND_DEVICE *SCCSoundAlloc(void)
 {
@@ -200,9 +205,9 @@ KMIF_SOUND_DEVICE *SCCSoundAlloc(void)
 		sndrelease(sndp);
 		return 0;
 	}
-	//偙偙偐傜儗僕僗僞價儏傾乕愝掕
+	//銇撱亾銇嬨倝銉偢銈广偪銉撱儱銈€兗瑷畾
 	sndpr = sndp;
 	ioview_ioread_DEV_SCC = ioview_ioread_bf;
-	//偙偙傑偱儗僕僗僞價儏傾乕愝掕
+	//銇撱亾銇俱仹銉偢銈广偪銉撱儱銈€兗瑷畾
 	return &sndp->kmif;
 }

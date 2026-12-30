@@ -1,4 +1,31 @@
-# xmp-gamemusic 1.0.15
+# xmp-gamemusic 1.0.16
+
+## Mapper 666 music sequencer
+
+NSFPlay accepts packed expansion streams in single-track NSF2 files.
+Existing MorningDAW exports and sibling DMC2 files continue to work.
+The Audio V3 layer skips idle CPU clocks up to the next DMC bit or
+wavetable edge. Playback and seeking share that clock.
+
+The optional lowercase m666 chunk, version 2, contains six little-endian
+32-bit words in order. These give the version, nominal tick rate, end
+frame, loop frame, kit byte count and first song bank. The next 1280
+bytes contain two 256-byte waves and 768 bytes of drum data, followed
+by the kit. The rest holds 16 KiB MSTREAM1 banks starting at bank 0,
+up to 240 banks. The packed data uses the 48-entry phrase table.
+Use the NSF header period for PLAY timing and the expansion flags
+for the chips present. Packed streams supply their own loop jumps.
+
+The NSF program handles chip initialization, APU, DMC, wave uploads
+and lane 4. Leave expansion lanes 7 through 5 out of its software
+PLAY routine when supplying them in the chunk. The optional format is
+for NSFPlay. Existing version 1 exports use their ordinary NSF program
+and scheduled Audio V3 events. A cartridge ROM is a separate format.
+
+## Mapper 666 full DMC / VRC7 / companion playback (1.0.16)
+
+- Mapper 666 NSF2 `m666` playback now supports all Audio V3 register channels (`$41C0–$41EC`: FX DMC, DMC2 bass, DMC3 drum accent layer, dual tracked wavetable FM voices Wave A/B, and hardware delay/echo) alongside all classic expansion chips including **VRC7** (`$7B = 0x3F`).
+- Single-song Mapper 666 `.nsf` files without an embedded `m666` chunk automatically load and sync a sibling `.nsf.dmc2` companion file (on disk or inside a ZIP/7z archive) for DMC2 playback and seeking.
 
 ## Nintendo DS 2SF / MINI2SF playback (1.0.15)
 

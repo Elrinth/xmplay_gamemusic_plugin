@@ -91,6 +91,9 @@ void state_loadstate(NDS_state *state, const u8 * ss, u32 ss_size);
     
 void state_render(NDS_state *state, s16 * buffer, unsigned int sample_count);
 
+int vio2sf_get_spu_ch(NDS_state *state, int ch, int *status, int *vol, int *datashift,
+                      int *pan, int *format, int *timer, int *duty);
+
 #ifdef __cplusplus
 };
 #endif

@@ -439,6 +439,11 @@ void NSFPlayer::SetPlayFreq (double r)
         nsf->nsf2_bits,
         config->GetValue("IRQ_ENABLE").GetInt()!=0,
         &nsf2_irq );
+    {
+      int exp_chips = (nsf->use_vrc6?1:0) + (nsf->use_vrc7?1:0) + (nsf->use_fds?1:0) +
+                      (nsf->use_mmc5?1:0) + (nsf->use_n106?1:0) + (nsf->use_fme7?1:0);
+      cpu.SetFastPlay(exp_chips >= 2 && !(nsf->nsf2_bits & 0x30));
+    }
 
     // マスク更新
     apu->SetMask( (*config)["MASK"].GetInt()    );

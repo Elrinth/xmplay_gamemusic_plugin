@@ -79,6 +79,8 @@ NES_CPU::NES_CPU (double clock)
   enable_nmi = false;
   nsf2_bits = 0;
   nsf2_irq = NULL;
+  fast_play = false;
+  fast_cycle_rem = 0;
 }
 
 NES_CPU::~NES_CPU ()
@@ -141,10 +143,36 @@ int NES_CPU::Exec (int clocks)
 		if (!breaked)
 		{
 			//DEBUG_OUT("PC: 0x%04X\n", context.PC);
-			exec(context,bus);
-			if (context.PC == breakpoint)
+			if (fast_play && !nmi_play)
 			{
-				breaked = true;
+				// Multi-chip non-IRQ PLAY: run 4x virtual 6502 speed so heavy
+				// FDS/N163/VRC6/MMC5/5B pattern-boundary reloads (~38k cycles)
+				// finish cleanly inside 16.67ms without jitter or dropped frames.
+				for (int sub = 0; sub < 4 && !breaked; ++sub)
+				{
+					Uword before = context.clock;
+					exec(context,bus);
+					Uword spent = context.clock - before;
+					context.clock = before;
+					fast_cycle_rem += spent;
+					if (context.PC == breakpoint)
+					{
+						breaked = true;
+						break;
+					}
+				}
+				Uword wall = fast_cycle_rem >> 2;
+				fast_cycle_rem &= 3;
+				if (wall == 0 && !breaked) wall = 1;
+				context.clock += wall;
+			}
+			else
+			{
+				exec(context,bus);
+				if (context.PC == breakpoint)
+				{
+					breaked = true;
+				}
 			}
 		}
 		else 
@@ -279,6 +307,8 @@ void NES_CPU::Reset ()
   irqs = 0;
   stolen_cycles = 0;
   play_ready = false;
+  fast_play = false;
+  fast_cycle_rem = 0;
   exec(context, bus);
 }
 
@@ -389,6 +419,12 @@ void NES_CPU::StealCycles(unsigned int cycles)
 void NES_CPU::EnableNMI(bool enable)
 {
 	enable_nmi = enable;
+}
+
+void NES_CPU::SetFastPlay(bool enable)
+{
+	fast_play = enable;
+	fast_cycle_rem = 0;
 }
 
 void NES_CPU::UpdateIRQ(int device, bool irq)

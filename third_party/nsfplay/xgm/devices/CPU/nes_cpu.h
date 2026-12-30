@@ -38,6 +38,8 @@ protected:
   bool extra_init;
   bool nmi_play;
   bool play_ready;
+  bool fast_play;
+  unsigned int fast_cycle_rem;
   IDevice *bus;
   NES_MEM* nes_mem;
   UINT8 nsf2_bits;
@@ -69,6 +71,7 @@ public:
   unsigned int GetPC() const;
   void StealCycles(unsigned int cycles);
   void EnableNMI(bool enable);
+  void SetFastPlay(bool enable);
 
   // IRQ devices
   enum {

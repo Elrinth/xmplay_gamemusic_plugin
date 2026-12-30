@@ -697,6 +697,64 @@ static const char *gc_2sf_vname(gc_eng_state *st, int i)
 	return n[i];
 }
 
+static int gc_2sf_live(gc_eng_state *st, gc_live_state *out)
+{
+	twosf_state *s = (twosf_state *)st;
+	int i, ci;
+	if (!s || !out)
+		return 0;
+	ci = out->chip_count++;
+	snprintf(out->chips[ci].name, sizeof out->chips[ci].name, "NDS SPU");
+	out->chips[ci].color_id = 2;
+	out->chips[ci].ch_count = 16;
+	for (i = 0; i < 16 && out->ch_count < GC_MAX_LIVE_CH; ++i) {
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		int status = 0, vol = 0, dshift = 0, pan = 64, fmt = 0, timer = 0, duty = 0;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "S%02d", i + 1);
+		c->chip_idx = (uint8_t)ci;
+		c->mute_slot = (int8_t)i;
+		c->inst = -1;
+		c->vol_raw = 0xFF;
+		if (s->core && vio2sf_get_spu_ch(s->core, i, &status, &vol, &dshift,
+		                                 &pan, &fmt, &timer, &duty)) {
+			int playing = (status == 1);
+			int shift = dshift == 3 ? 4 : dshift;
+			int eff_vol = (vol & 127) >> shift;
+			double period = (double)(0x10000 - (timer & 0xFFFF));
+			double srate = period > 0.0 ? (16756991.0 / period) : 0.0;
+			c->key_on = (uint8_t)(playing && eff_vol > 0);
+			if (fmt == 3 && i >= 8 && i <= 13) {
+				double hz = srate / 8.0;
+				c->kind = GC_CH_KIND_TONE;
+				c->inst = (int16_t)(duty & 7);
+				if (c->key_on) {
+					c->note = (int16_t)gc_hz_to_note(hz);
+					c->freq_hz = (hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+				}
+			} else if (fmt == 3 && i >= 14) {
+				c->kind = GC_CH_KIND_NOISE;
+				c->inst = (int16_t)((timer >> 8) & 0xFF);
+				if (c->key_on && srate < 65535.0)
+					c->freq_hz = (uint16_t)(srate + 0.5);
+			} else {
+				/* PCM8 (0), PCM16 (1), ADPCM (2): show relative pitch note from sample rate (C4=8363Hz) */
+				c->kind = GC_CH_KIND_PCM;
+				c->inst = (int16_t)fmt;
+				if (c->key_on && srate > 200.0) {
+					double rel_hz = 261.625565 * (srate / 8363.0);
+					c->note = (int16_t)gc_hz_to_note(rel_hz);
+					c->freq_hz = (srate < 65535.0) ? (uint16_t)(srate + 0.5) : 0;
+				}
+			}
+			c->vol_raw = (uint8_t)(eff_vol > 127 ? 127 : eff_vol);
+			c->vol = c->key_on ? (uint8_t)((eff_vol * 255) / 127) : 0;
+			c->vu = c->key_on ? (uint8_t)(c->vol < 24 ? 24 : c->vol) : 0;
+		}
+	}
+	return 1;
+}
+
 static const gc_eng_ops ops = {
 	"VIO2SF",
 	GC_ENG_2SF,
@@ -715,7 +773,8 @@ static const gc_eng_ops ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	gc_2sf_live
 };
 
 const gc_eng_ops *gc_eng_2sf(void)

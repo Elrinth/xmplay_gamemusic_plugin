@@ -3,7 +3,7 @@
 #   /usr/bin/make          # host tests + 32-bit DLL
 #   /usr/bin/make dll      # dist/xmp-gamemusic.dll
 #   /usr/bin/make test     # host engine/render checks
-#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.15.zip
+#   /usr/bin/make pack     # /workspace/xmp-gamemusic-1.0.16.zip
 #
 # If `make` is a wrapper, invoke GNU make explicitly.
 
@@ -332,6 +332,7 @@ OUR_C = \
 
 OUR_CXX = \
 	$(SRC)/m666.cpp \
+	$(SRC)/tracker_vis.cpp \
 	$(SRC)/engines/gme_engine.cpp \
 	$(SRC)/engines/nsfplay_engine.cpp \
 	$(SRC)/engines/fatso_engine.cpp \
@@ -543,6 +544,9 @@ $(OBJW)/src/engines/twosf_engine.o: $(SRC)/engines/twosf_engine.cpp $(SRC)/gamec
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CXXFLAGS_PLUG) -I$(TP)/miniz_zlib -DWIN32 -D_WIN32 -c -o $@ $<
 
+$(OBJ)/src/m666.o $(OBJW)/src/m666.o: $(SRC)/M666Fast.h $(SRC)/M666AudioV3.h
+$(OBJ)/src/engines/nsfplay_engine.o $(OBJW)/src/engines/nsfplay_engine.o: $(SRC)/M666Fast.h $(SRC)/M666AudioV3.h $(SRC)/M666Sequencer.h $(SRC)/M666Packed.h
+
 $(OBJW)/src/%.o: $(SRC)/%.cpp $(SRC)/gamechip.h $(SRC)/config.h
 	@mkdir -p $(dir $@)
 	$(I686_CXX) $(CXXFLAGS_PLUG) -DWIN32 -D_WIN32 -c -o $@ $<
@@ -576,13 +580,13 @@ $(DIST)/xmp-gamemusic.dll: $(SRC)/xmp-gamemusic.cpp $(SRC)/xmp-gamemusic.def $(W
 	-file $@ 2>/dev/null || true
 
 pack: dll
-	rm -f /workspace/xmp-gamemusic-1.0.15.zip
+	rm -f /workspace/xmp-gamemusic-1.0.16.zip
 	mkdir -p $(DIST)/pack
 	cp -f $(DIST)/xmp-gamemusic.dll $(ROOT)/README.md $(DIST)/pack/
-	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.15.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.15.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
+	cd $(DIST)/pack && (command -v zip >/dev/null && zip -9 /workspace/xmp-gamemusic-1.0.16.zip xmp-gamemusic.dll README.md || python3 -c "import zipfile; z=zipfile.ZipFile('/workspace/xmp-gamemusic-1.0.16.zip','w',zipfile.ZIP_DEFLATED); z.write('xmp-gamemusic.dll'); z.write('README.md'); z.close()")
 	rm -rf $(DIST)/pack
-	ls -l /workspace/xmp-gamemusic-1.0.15.zip
-	sha256sum /workspace/xmp-gamemusic-1.0.15.zip
+	ls -l /workspace/xmp-gamemusic-1.0.16.zip
+	sha256sum /workspace/xmp-gamemusic-1.0.16.zip
 
 clean:
 	rm -rf $(DIST)

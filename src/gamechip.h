@@ -9,8 +9,8 @@ extern "C" {
 #endif
 
 #define PLUGIN_NAME    "Game Music"
-#define PLUGIN_VERSION "1.0.15"
-#define PLUGIN_XMPVER  1001500 /* 1*1000000+0*10000+15*100; FILEVERSION 1.0.15.0 */
+#define PLUGIN_VERSION "1.0.16"
+#define PLUGIN_XMPVER  1001600 /* 1*1000000+0*10000+16*100; FILEVERSION 1.0.16.0 */
 
 #define GC_MAX_PATH        1024
 #define GC_MAX_TITLE       256
@@ -92,9 +92,10 @@ typedef enum {
 
 typedef struct gc_track_info {
 	char title[GC_MAX_TITLE];
-	int duration_ms; /* 0 = unknown. Untagged: measured one-loop, else fallback. */
-	int loop_ms;     /* M3U loop start or length; 0 = none */
-	int fade_ms;     /* M3U fade; 0 = use global fade */
+	int duration_ms;        /* 0 = unknown. Untagged: measured one-loop, else fallback. */
+	int loop_ms;            /* M3U loop start or length; 0 = none */
+	int fade_ms;            /* explicit track fade in ms (when fade_set != 0 or > 0) */
+	unsigned char fade_set; /* 1 if fade_ms was explicitly specified (even 0 = natural end) */
 } gc_track_info;
 
 typedef struct gc_info {
@@ -110,6 +111,7 @@ typedef struct gc_info {
 	char lib_name[GC_MAX_TITLE]; /* PSF _lib / gsflib / usflib */
 	char lib_path[GC_MAX_PATH];  /* resolved sibling .gsflib / .usflib */
 	char ripper[GC_MAX_TITLE];
+	char chips[160];       /* active sound chips summary, e.g. "2A03 + FDS" */
 	char length_src[32];   /* M3U, NSFe, PSF tag, measured, untagged-max */
 	int nsf_load, nsf_init, nsf_play;
 	int nsf_exp;           /* NSF extra-chip bits */
@@ -119,6 +121,80 @@ typedef struct gc_info {
 	int nsf_has_bank;
 	gc_track_info tracks[GC_MAX_TRACKS];
 } gc_info;
+
+#define GC_MAX_CHIPS     12
+#define GC_MAX_LIVE_CH   36
+#define GC_TRACKER_ROWS  64
+
+#define GC_CH_KIND_TONE  0
+#define GC_CH_KIND_NOISE 1
+#define GC_CH_KIND_PCM   2
+
+#define GC_CELL_TRIGGER  0x01
+#define GC_CELL_KEYON    0x02
+#define GC_CELL_MUTED    0x04
+#define GC_CELL_NOISE    0x08
+#define GC_CELL_PCM      0x10
+
+typedef struct gc_chip_status {
+	char name[16];     /* e.g. "2A03", "FDS", "VRC6", "SPC700", "NDS SPU" */
+	uint8_t active;    /* 1 if any channel on this chip is sounding now */
+	uint8_t level;     /* 0..255 smoothed chip output/activity level */
+	uint8_t ch_count;  /* number of channels owned by this chip */
+	uint8_t color_id;  /* palette group index */
+} gc_chip_status;
+
+typedef struct gc_ch_status {
+	char name[12];     /* short label: "Sq1", "Tri", "FDS", "DSP1", "SPU1" */
+	uint8_t chip_idx;  /* index into chips[] */
+	int8_t mute_slot;  /* cfg.mute[] index, or -1 if not individually mutable */
+	uint8_t muted;     /* 1 if currently muted */
+	uint8_t key_on;    /* 1 if sounding */
+	uint8_t kind;      /* GC_CH_KIND_TONE / NOISE / PCM */
+	int16_t note;      /* 1..127 (60=C-4, 69=A-4=440Hz), 0=none/unpitched */
+	uint16_t freq_hz;  /* rounded Hz (0 if off/unpitched) */
+	uint8_t vol;       /* 0..255 normalized volume */
+	uint8_t vol_raw;   /* 0..127 hex display volume, or 0xFF=hide */
+	int16_t inst;      /* 0..255 duty/patch/SRCN/tone, or -1=none */
+	uint8_t vu;        /* 0..255 smoothed live level meter */
+} gc_ch_status;
+
+typedef struct gc_tracker_cell {
+	int16_t note;      /* 1..127=note, 0=empty, -1=key-off (===), -2=hit (#xx) */
+	int16_t inst;      /* 0..255=hex inst/duty/patch, -1=empty */
+	uint8_t vol;       /* 0..127=hex vol, 0xFF=empty */
+	uint8_t flags;     /* GC_CELL_* bitmask */
+} gc_tracker_cell;
+
+typedef struct gc_tracker_row {
+	uint32_t row_idx;
+	int pos_ms;
+	int ch_count;
+	gc_tracker_cell cells[GC_MAX_LIVE_CH];
+} gc_tracker_row;
+
+typedef struct gc_live_state {
+	int valid;
+	gc_format format;
+	gc_engine engine;
+	int track;
+	int track_count;
+	int pos_ms;
+	int length_ms;
+	char game[GC_MAX_TITLE];
+	char track_title[GC_MAX_TITLE];
+	char chips_str[160];
+	int chip_count;
+	gc_chip_status chips[GC_MAX_CHIPS];
+	int ch_count;
+	gc_ch_status ch[GC_MAX_LIVE_CH];
+	float master_l;
+	float master_r;
+	uint32_t seq;
+} gc_live_state;
+
+int gc_hz_to_note(double hz);
+void gc_note_name(int note, char out[4]);
 
 #ifdef __cplusplus
 }

@@ -993,13 +993,14 @@ int main(void)
 			FILE *vf = fopen(v2only, "w");
 			gc_len_rec ignore;
 			if (vf) {
-				/* Same path/size/mtime as a v3 hit would need — must still miss. */
+				/* Same path/size/mtime as a v5 hit would need — must still miss. */
 				fprintf(vf, "v2 %08x 1000 99 7 2 measured 111,222\n",
 				        0 /* placeholder; real hash unused — whole v2 prefix ignored */);
+				fprintf(vf, "v4 %08x 1000 99 7 2 measured 111,222\n", 0);
 				fclose(vf);
 			}
 			expect(!gc_len_cache_get(v2only, "/music/castlevania3.nsf", 1000, 99, &ignore),
-			       "v2 cache lines are ignored");
+			       "v2/v4 cache lines are ignored");
 			remove(v2only);
 		}
 		expect(got.track_count == 2 && got.duration_ms[0] == 12345 &&

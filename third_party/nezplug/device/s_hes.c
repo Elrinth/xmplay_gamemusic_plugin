@@ -483,10 +483,17 @@ static void sndvolume(void *ctx, Int32 volume)
 	sndp->common.mastervolume = volume;
 }
 
+static HESSOUND *sndpr;
+Uint32 (*ioview_ioread_DEV_HUC6230)(Uint32 a);
+
 static void sndrelease(void *ctx)
 {
 	HESSOUND *sndp = ctx;
 	if (sndp) {
+		if (sndpr == sndp) {
+			sndpr = 0;
+			ioview_ioread_DEV_HUC6230 = 0;
+		}
 		if (sndp->logtbl) sndp->logtbl->release(sndp->logtbl->ctx);
 		XFREE(sndp);
 	}
@@ -494,9 +501,7 @@ static void sndrelease(void *ctx)
 
 static void setinst(void *ctx, Uint32 n, void *p, Uint32 l){}
 
-//偙偙偐傜儗僕僗僞價儏傾乕愝掕
-static HESSOUND *sndpr;
-Uint32 (*ioview_ioread_DEV_HUC6230)(Uint32 a);
+//銇撱亾銇嬨倝銉偢銈广偪銉撱儱銈€兗瑷畾
 Uint32 pce_ioview_ioread_bf(Uint32 a){
 	if(a<=0x1)return sndpr->common.sysregs[a];
 	if(a>=0x2 && a<=0x7)if (sndpr->cur) return sndpr->cur->regs[a - 2];
@@ -510,7 +515,7 @@ Uint32 pce_ioview_ioread_bf(Uint32 a){
 	}
 	return 0x100;
 }
-//偙偙傑偱儗僕僗僞價儏傾乕愝掕
+//銇撱亾銇俱仹銉偢銈广偪銉撱儱銈€兗瑷畾
 
 KMIF_SOUND_DEVICE *HESSoundAlloc(void)
 {
@@ -532,10 +537,10 @@ KMIF_SOUND_DEVICE *HESSoundAlloc(void)
 		sndrelease(sndp);
 		return 0;
 	}
-	//偙偙偐傜儗僕僗僞價儏傾乕愝掕
+	//銇撱亾銇嬨倝銉偢銈广偪銉撱儱銈€兗瑷畾
 	sndpr = sndp;
 	ioview_ioread_DEV_HUC6230 = pce_ioview_ioread_bf;
-	//偙偙傑偱儗僕僗僞價儏傾乕愝掕
+	//銇撱亾銇俱仹銉偢銈广偪銉撱儱銈€兗瑷畾
 
 	return &sndp->kmif;
 }

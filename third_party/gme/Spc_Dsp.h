@@ -87,6 +87,9 @@ public:
 	enum { extra_size = 16 };
 	sample_t* extra()               { return m.extra; }
 	sample_t const* out_pos() const { return m.out; }
+	int dsp_reg( int addr ) const   { return (unsigned)addr < register_count ? m.regs [addr] : 0; }
+	int voice_env( int v ) const    { return (unsigned)v < voice_count ? m.voices [v].env : 0; }
+	int voice_active( int v ) const { return (unsigned)v < voice_count && (m.voices [v].env > 0 || m.voices [v].kon_delay > 0); }
 public:
 	BLARGG_DISABLE_NOTHROW
 

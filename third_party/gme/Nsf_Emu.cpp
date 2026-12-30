@@ -649,6 +649,35 @@ blargg_err_t Nsf_Emu::run_clocks( blip_time_t& duration, int )
 			nes_time_t period = (play_period + play_extra) / clock_divisor;
 			play_extra = play_period - period * clock_divisor;
 			next_play += period;
+			// Multi-chip NSFs (e.g. FDS + VRC6 + N163 + 5B + MMC5) can exceed
+			// 29,780 CPU cycles on wave-reload pattern boundaries; finish PLAY
+			// cleanly on virtual cycles instead of dropping the next frame.
+			if ( !play_ready && (header_.chip_flags & (header_.chip_flags - 1)) != 0 )
+			{
+				nes_time_t saved_t = time();
+				for ( int extra = 0; extra < 4 && !play_ready; ++extra )
+				{
+					set_time( saved_t );
+					if ( cpu::run( saved_t + 30000 ) )
+					{
+						if ( r.pc != badop_addr )
+						{
+							set_warning( "Emulation error (illegal instruction)" );
+							r.pc++;
+						}
+						else
+						{
+							play_ready = 1;
+							if ( saved_state.pc != badop_addr )
+							{
+								cpu::r = saved_state;
+								saved_state.pc = badop_addr;
+							}
+						}
+					}
+				}
+				set_time( saved_t );
+			}
 			if ( play_ready && !--play_ready )
 			{
 				check( saved_state.pc == badop_addr );

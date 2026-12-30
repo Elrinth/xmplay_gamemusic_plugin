@@ -1149,3 +1149,19 @@ void SNDDummySetVolume(NDS_state *, int volume)
 //	wavWriter.update(soundData, numSamples);
 //}
 //
+
+extern "C" int vio2sf_get_spu_ch(NDS_state *state, int ch, int *status, int *vol, int *datashift,
+                                 int *pan, int *format, int *timer, int *duty)
+{
+	if (!state || !state->SPU_core || ch < 0 || ch >= 16)
+		return 0;
+	const channel_struct &c = state->SPU_core->channels[ch];
+	if (status) *status = (int)c.status;
+	if (vol) *vol = (int)c.vol;
+	if (datashift) *datashift = (int)c.datashift;
+	if (pan) *pan = (int)c.pan;
+	if (format) *format = (int)c.format;
+	if (timer) *timer = (int)c.timer;
+	if (duty) *duty = (int)c.waveduty;
+	return 1;
+}

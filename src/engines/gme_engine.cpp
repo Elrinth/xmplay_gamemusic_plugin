@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 #ifndef GME_DISABLE_STEREO_DEPTH
 #define GME_DISABLE_STEREO_DEPTH 1
@@ -17,7 +18,84 @@ struct gme_state {
 	int length_ms;
 	int loops;
 	int fade_ms;
+	int is_spc;
+	int is_vgm;
+	int chip_count;
+	char chip_names[GC_MAX_CHIPS][16];
+	char chips_str[160];
+	float last_pk;
 };
+
+static uint32_t gme_le32(const unsigned char *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void gme_add_chip(gme_state *s, const char *name)
+{
+	size_t cl;
+	if (!s || !name || !name[0] || s->chip_count >= GC_MAX_CHIPS)
+		return;
+	snprintf(s->chip_names[s->chip_count++], 16, "%s", name);
+	cl = strlen(s->chips_str);
+	snprintf(s->chips_str + cl, sizeof s->chips_str - cl, "%s%s", cl ? " + " : "", name);
+}
+
+static void gme_detect_chips(gme_state *s, const unsigned char *data, size_t len)
+{
+	gme_type_t ty;
+	if (!s || !s->emu)
+		return;
+	ty = gme_type(s->emu);
+	s->is_spc = (ty == gme_spc_type);
+	s->is_vgm = (ty == gme_vgm_type || ty == gme_gym_type);
+	if (ty == gme_spc_type) {
+		gme_add_chip(s, "SPC700");
+		return;
+	}
+	if (ty == gme_vgm_type && data && len >= 0x40 && memcmp(data, "Vgm ", 4) == 0) {
+		uint32_t ver = gme_le32(data + 0x08);
+		if (gme_le32(data + 0x2C) != 0) gme_add_chip(s, "YM2612");
+		if (gme_le32(data + 0x0C) != 0) gme_add_chip(s, "SN76489");
+		if (gme_le32(data + 0x10) != 0) gme_add_chip(s, "YM2413");
+		if (gme_le32(data + 0x30) != 0) gme_add_chip(s, "YM2151");
+		if (ver >= 0x151 && len >= 0x80) {
+			if (gme_le32(data + 0x38) != 0) gme_add_chip(s, "SegaPCM");
+			if (gme_le32(data + 0x40) != 0) gme_add_chip(s, "RF5C68");
+			if (gme_le32(data + 0x44) != 0) gme_add_chip(s, "YM2203");
+			if (gme_le32(data + 0x48) != 0) gme_add_chip(s, "YM2608");
+			if (gme_le32(data + 0x4C) != 0) gme_add_chip(s, "YM2610");
+			if (gme_le32(data + 0x50) != 0) gme_add_chip(s, "YM3812");
+			if (gme_le32(data + 0x54) != 0) gme_add_chip(s, "YM3526");
+			if (gme_le32(data + 0x58) != 0) gme_add_chip(s, "Y8950");
+			if (gme_le32(data + 0x5C) != 0) gme_add_chip(s, "YMF262");
+			if (gme_le32(data + 0x74) != 0) gme_add_chip(s, "AY8910");
+		}
+		if (ver >= 0x161 && len >= 0xB8) {
+			if (gme_le32(data + 0x80) != 0) gme_add_chip(s, "GB DMG");
+			if (gme_le32(data + 0x84) != 0) gme_add_chip(s, "NES APU");
+			if (gme_le32(data + 0x88) != 0) gme_add_chip(s, "MultiPCM");
+			if (gme_le32(data + 0x9C) != 0) gme_add_chip(s, "K051649");
+			if (gme_le32(data + 0xA4) != 0) gme_add_chip(s, "HuC6280");
+			if (gme_le32(data + 0xB0) != 0) gme_add_chip(s, "QSound");
+		}
+		if (s->chip_count == 0)
+			gme_add_chip(s, "VGM");
+		return;
+	}
+	if (ty == gme_gym_type) {
+		gme_add_chip(s, "YM2612");
+		gme_add_chip(s, "SN76489");
+		return;
+	}
+	if (ty == gme_gbs_type) { gme_add_chip(s, "GB DMG"); return; }
+	if (ty == gme_ay_type)  { gme_add_chip(s, "AY-3-8910"); return; }
+	if (ty == gme_hes_type) { gme_add_chip(s, "HuC6280"); return; }
+	if (ty == gme_kss_type) { gme_add_chip(s, "PSG"); gme_add_chip(s, "SCC"); return; }
+	if (ty == gme_nsf_type || ty == gme_nsfe_type) { gme_add_chip(s, "2A03"); return; }
+	gme_add_chip(s, gme_type_system(ty));
+}
 
 extern "C" {
 
@@ -109,6 +187,7 @@ static gc_eng_state *gme_open_impl(const unsigned char *data, size_t len, int ra
 	s->rate = rate;
 	s->loops = loops;
 	s->fade_ms = fade;
+	gme_detect_chips(s, data, len);
 	s->track_count = gme_track_count(emu);
 	if (s->track_count < 1)
 		s->track_count = 1;
@@ -166,6 +245,7 @@ static int gme_info_impl(gc_eng_state *st, gc_info *out)
 			copy_field(out->copyright, sizeof out->copyright, ti->copyright);
 			copy_field(out->comment, sizeof out->comment, ti->comment);
 			copy_field(out->system, sizeof out->system, ti->system);
+			copy_field(out->chips, sizeof out->chips, s->chips_str);
 		}
 		copy_field(out->tracks[i].title, sizeof out->tracks[i].title, ti->song);
 		out->tracks[i].duration_ms = real_length_ms(ti, s->loops, s->fade_ms);
@@ -220,8 +300,16 @@ static int gme_render_impl(gc_eng_state *st, float *stereo, int frames)
 		free(tmp);
 		return 0;
 	}
-	for (i = 0; i < frames * 2; ++i)
-		stereo[i] = (float)tmp[i] / 32768.0f;
+	{
+		float pk = 0.0f;
+		for (i = 0; i < frames * 2; ++i) {
+			float v = (float)tmp[i] / 32768.0f;
+			float av = v < 0.0f ? -v : v;
+			stereo[i] = v;
+			if (av > pk) pk = av;
+		}
+		s->last_pk = pk;
+	}
 	free(tmp);
 	return frames;
 }
@@ -283,6 +371,90 @@ static const char *gme_vname_impl(gc_eng_state *st, int i)
 	return gme_voice_name(s->emu, i);
 }
 
+static int gme_live_impl(gc_eng_state *st, gc_live_state *out)
+{
+	gme_state *s = (gme_state *)st;
+	int i, nv;
+	if (!s || !s->emu || !out)
+		return 0;
+	if (s->is_spc) {
+		int ci = out->chip_count++;
+		snprintf(out->chips[ci].name, sizeof out->chips[ci].name, "SPC700");
+		out->chips[ci].color_id = 3;
+		out->chips[ci].ch_count = 8;
+		for (i = 0; i < 8 && out->ch_count < GC_MAX_LIVE_CH; ++i) {
+			gc_ch_status *c = &out->ch[out->ch_count++];
+			int pitch = 0, env = 0, srcn = 0, vol = 0, kon = 0;
+			memset(c, 0, sizeof *c);
+			snprintf(c->name, sizeof c->name, "DSP%d", i + 1);
+			c->chip_idx = (uint8_t)ci;
+			c->mute_slot = (int8_t)i;
+			c->kind = GC_CH_KIND_PCM;
+			c->inst = -1;
+			c->vol_raw = 0xFF;
+			if (gme_spc_voice_state(s->emu, i, &pitch, &env, &srcn, &vol, &kon)) {
+				int level = (env * vol) >> 11; /* 0..127 approx */
+				int on = kon && env > 8 && vol > 0;
+				c->key_on = (uint8_t)on;
+				c->inst = (int16_t)(srcn & 0xFF);
+				if (on && pitch > 0) {
+					/* SPC pitch 0x1000 = 32000 Hz sample rate; relative note around C-4 */
+					double hz = 261.625565 * ((double)pitch / 4096.0);
+					c->note = (int16_t)gc_hz_to_note(hz);
+					double srate = (double)pitch * (32000.0 / 4096.0);
+					c->freq_hz = (srate < 65535.0) ? (uint16_t)(srate + 0.5) : 0;
+				}
+				if (level > 127) level = 127;
+				c->vol_raw = (uint8_t)level;
+				c->vol = on ? (uint8_t)((level * 255) / 127) : 0;
+				c->vu = c->vol;
+			}
+		}
+		return 1;
+	}
+	/* Other GME formats (VGM/GYM/GBS/AY/HES/KSS/NSF): real chip list + GME voices. */
+	for (i = 0; i < s->chip_count && out->chip_count < GC_MAX_CHIPS; ++i) {
+		int ci = out->chip_count++;
+		snprintf(out->chips[ci].name, sizeof out->chips[ci].name, "%s", s->chip_names[i]);
+		out->chips[ci].color_id = (uint8_t)(i % 8);
+		out->chips[ci].ch_count = 0;
+	}
+	if (out->chip_count == 0) {
+		out->chip_count = 1;
+		snprintf(out->chips[0].name, sizeof out->chips[0].name, "GME");
+	}
+	nv = gme_voice_count(s->emu);
+	if (nv > GC_MAX_LIVE_CH) nv = GC_MAX_LIVE_CH;
+	{
+		uint8_t lv = (uint8_t)((s->last_pk > 1.0f ? 1.0f : s->last_pk) * 255.0f);
+		for (i = 0; i < nv; ++i) {
+			gc_ch_status *c = &out->ch[out->ch_count++];
+			const char *vn = gme_voice_name(s->emu, i);
+			int chip_idx = 0;
+			memset(c, 0, sizeof *c);
+			snprintf(c->name, sizeof c->name, "%s", (vn && vn[0]) ? vn : "Ch");
+			/* Map VGM voices like "FM 1..6" vs "Square/Noise" to chips when >1 chip */
+			if (out->chip_count > 1 && vn) {
+				if (strstr(vn, "Square") || strstr(vn, "Noise") || strstr(vn, "PSG")) {
+					for (int k = 0; k < out->chip_count; ++k)
+						if (strstr(out->chips[k].name, "SN76489") || strstr(out->chips[k].name, "PSG"))
+							{ chip_idx = k; break; }
+				}
+			}
+			c->chip_idx = (uint8_t)chip_idx;
+			out->chips[chip_idx].ch_count++;
+			c->mute_slot = (i < GC_MAX_CHANNELS) ? (int8_t)i : -1;
+			c->inst = -1;
+			c->vol_raw = 0xFF;
+			c->kind = GC_CH_KIND_PCM;
+			c->key_on = lv > 6 ? 1 : 0;
+			c->vol = lv;
+			c->vu = lv;
+		}
+	}
+	return 1;
+}
+
 static const gc_eng_ops ops = {
 	"Game_Music_Emu",
 	GC_ENG_GME,
@@ -301,7 +473,8 @@ static const gc_eng_ops ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	gme_live_impl
 };
 
 const gc_eng_ops *gc_eng_gme(void)

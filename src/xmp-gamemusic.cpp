@@ -21,6 +21,7 @@
 #include "archive.h"
 #include "lencache.h"
 #include "nsfe_write.h"
+#include "tracker_vis.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +93,10 @@
 #define IDD_TAB_VRC7 217
 #define IDD_TAB_5B 218
 #define IDD_TAB_2SF 219
+#define IDD_TAB_MONITOR 220
+#define IDC_MONITOR_CANVAS 1080
+#define IDC_MON_MODE 1081
+#define IDC_MON_UNMUTE 1082
 #define IDC_FILTER 1030
 #define IDC_MONO 1031
 #define IDC_USELEN 1032
@@ -124,6 +129,7 @@
 static XMPFUNC_IN *xmpfin;
 static XMPFUNC_MISC *xmpfmisc;
 static XMPFUNC_FILE *xmpffile;
+static XMPFUNC_STATUS *xmpfstatus;
 
 static gc_player *g_play;
 static gc_config g_cfg;
@@ -135,7 +141,70 @@ static int g_last_ok;
 
 #ifdef _WIN32
 static HINSTANCE g_hinst;
+static CRITICAL_SECTION g_play_cs;
+static int g_play_cs_ok;
+static gc_vis_ctx g_xmp_vis;
+static int g_xmp_vis_open;
+static gc_vis_ctx g_dlg_vis;
+static int g_dlg_vis_ready;
+static int g_canvas_class_reg;
 #endif
+
+static void play_lock(void)
+{
+#ifdef _WIN32
+	if (g_play_cs_ok)
+		EnterCriticalSection(&g_play_cs);
+#endif
+}
+
+static void play_unlock(void)
+{
+#ifdef _WIN32
+	if (g_play_cs_ok)
+		LeaveCriticalSection(&g_play_cs);
+#endif
+}
+
+static int current_audible_ms(void)
+{
+	if (xmpfstatus && xmpfstatus->GetTime && xmpfstatus->IsPlaying &&
+	    xmpfstatus->IsPlaying()) {
+		double t = xmpfstatus->GetTime();
+		if (t >= 0.0)
+			return (int)(t * 1000.0);
+	}
+	return -1;
+}
+
+static int snapshot_live_for_ui(gc_live_state *live, gc_tracker_row *rows,
+                                int max_rows, int *out_nrows)
+{
+	int ok = 0;
+	if (live)
+		memset(live, 0, sizeof *live);
+	if (out_nrows)
+		*out_nrows = 0;
+	play_lock();
+	if (g_play)
+		ok = gc_player_get_live(g_play, live, rows, max_rows, out_nrows);
+	play_unlock();
+	return ok;
+}
+
+static void ensure_cfg(void);
+
+static void toggle_live_mute_slot(int slot)
+{
+	if (slot < 0 || slot >= GC_MAX_CHANNELS)
+		return;
+	ensure_cfg();
+	play_lock();
+	g_cfg.mute[slot] = g_cfg.mute[slot] ? 0 : 1;
+	if (g_play)
+		gc_player_apply_mute(g_play, &g_cfg);
+	play_unlock();
+}
 
 static void bounded_copy(char *dst, size_t cap, const char *src)
 {
@@ -380,10 +449,13 @@ static int load_sidecar_m3u(const char *filename, char **text, size_t *len)
 
 static void unload_playback(void)
 {
-	if (g_play) {
-		gc_player_close(g_play);
-		g_play = NULL;
-	}
+	gc_player *old;
+	play_lock();
+	old = g_play;
+	g_play = NULL;
+	play_unlock();
+	if (old)
+		gc_player_close(old);
 }
 
 static void append_tag(char **p, char *end, const char *key, const char *val)
@@ -565,6 +637,14 @@ static void format_file_info(char *buf, size_t cap)
 	if (inf.system[0]) {
 		snprintf(line, sizeof line, "System: %s", inf.system);
 		append_line(buf, cap, line);
+	}
+	{
+		char chs[160];
+		gc_player_format_chips(&inf, chs, sizeof chs);
+		if (chs[0]) {
+			snprintf(line, sizeof line, "Chips: %s", chs);
+			append_line(buf, cap, line);
+		}
 	}
 	snprintf(line, sizeof line, "Track: %d / %d", t > 0 ? t : 1, n > 0 ? n : 1);
 	append_line(buf, cap, line);
@@ -1552,6 +1632,125 @@ static INT_PTR CALLBACK Tab2sfProc(HWND h, UINT m, WPARAM w, LPARAM l)
 	return live_mix_tab(h, m, w, l, 0, 15, fill_2sf_page, read_2sf_page);
 }
 
+static LRESULT CALLBACK MonitorCanvasProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
+{
+	if (m == WM_ERASEBKGND)
+		return 1;
+	if (m == WM_PAINT) {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(hwnd, &ps);
+		RECT rc;
+		gc_live_state live;
+		gc_tracker_row rows[GC_TRACKER_ROWS];
+		int nrows = 0;
+		GetClientRect(hwnd, &rc);
+		if (!g_dlg_vis_ready) {
+			gc_vis_init(&g_dlg_vis);
+			g_dlg_vis_ready = 1;
+		}
+		snapshot_live_for_ui(&live, rows, GC_TRACKER_ROWS, &nrows);
+		gc_vis_render(&g_dlg_vis, dc, rc.right - rc.left, rc.bottom - rc.top,
+		              &live, rows, nrows, current_audible_ms());
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	if (m == WM_LBUTTONDOWN) {
+		int x = (int)(short)LOWORD(l);
+		int y = (int)(short)HIWORD(l);
+		int slot = -1;
+		int act = gc_vis_click(&g_dlg_vis, x, y, &slot);
+		if (act == 2 && slot >= 0) {
+			toggle_live_mute_slot(slot);
+			g_cfg_edit.mute[slot] = g_cfg.mute[slot];
+		}
+		if (act)
+			InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
+	return DefWindowProcA(hwnd, m, w, l);
+}
+
+static void register_monitor_canvas_class(void)
+{
+	WNDCLASSA wc;
+	if (g_canvas_class_reg || !g_hinst)
+		return;
+	memset(&wc, 0, sizeof wc);
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = MonitorCanvasProc;
+	wc.hInstance = g_hinst;
+	wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+	wc.lpszClassName = "GameMusicMonitorCanvas";
+	if (RegisterClassA(&wc) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
+		g_canvas_class_reg = 1;
+}
+
+static INT_PTR CALLBACK TabMonitorProc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+	if (m == WM_INITDIALOG) {
+		if (!g_dlg_vis_ready) {
+			gc_vis_init(&g_dlg_vis);
+			g_dlg_vis_ready = 1;
+		}
+		SetTimer(h, 1, 33, NULL);
+		return TRUE;
+	}
+	if (m == WM_TIMER && w == 1) {
+		HWND c = GetDlgItem(h, IDC_MONITOR_CANVAS);
+		if (c)
+			InvalidateRect(c, NULL, FALSE);
+		return TRUE;
+	}
+	if (m == WM_COMMAND) {
+		if (LOWORD(w) == IDC_MON_MODE) {
+			if (!g_dlg_vis_ready) {
+				gc_vis_init(&g_dlg_vis);
+				g_dlg_vis_ready = 1;
+			}
+			g_dlg_vis.mode = (g_dlg_vis.mode + 1) % 3;
+			HWND c = GetDlgItem(h, IDC_MONITOR_CANVAS);
+			if (c)
+				InvalidateRect(c, NULL, FALSE);
+			return TRUE;
+		}
+		if (LOWORD(w) == IDC_MON_UNMUTE) {
+			int i;
+			play_lock();
+			for (i = 0; i < GC_MAX_CHANNELS; ++i) {
+				g_cfg.mute[i] = 0;
+				g_cfg_edit.mute[i] = 0;
+			}
+			if (g_play)
+				gc_player_apply_mute(g_play, &g_cfg);
+			play_unlock();
+			HWND c = GetDlgItem(h, IDC_MONITOR_CANVAS);
+			if (c)
+				InvalidateRect(c, NULL, FALSE);
+			return TRUE;
+		}
+	}
+	if (m == WM_NOTIFY) {
+		NMHDR *nm = (NMHDR *)l;
+		if (nm && nm->code == PSN_SETACTIVE) {
+			SetTimer(h, 1, 33, NULL);
+			HWND c = GetDlgItem(h, IDC_MONITOR_CANVAS);
+			if (c)
+				InvalidateRect(c, NULL, FALSE);
+		} else if (nm && nm->code == PSN_KILLACTIVE) {
+			KillTimer(h, 1);
+		}
+		return page_notify(h, l, NULL);
+	}
+	if (m == WM_DESTROY) {
+		KillTimer(h, 1);
+		if (g_dlg_vis_ready) {
+			gc_vis_free(&g_dlg_vis);
+			g_dlg_vis_ready = 0;
+		}
+	}
+	return FALSE;
+}
+
 static INT_PTR CALLBACK TabInfoProc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
 	char text[4096];
@@ -1568,7 +1767,7 @@ static INT_PTR CALLBACK TabInfoProc(HWND h, UINT m, WPARAM w, LPARAM l)
 
 enum {
 	P_GEN = 0, P_NSF, P_NES, P_VRC6, P_MMC5, P_N163, P_VRC7, P_5B,
-	P_GB, P_KSS, P_HES, P_AY, P_SPC, P_VGM, P_GSF, P_USF, P_2SF, P_INFO
+	P_GB, P_KSS, P_HES, P_AY, P_SPC, P_VGM, P_GSF, P_USF, P_2SF, P_MONITOR, P_INFO
 };
 
 static int tab_wanted(int fileinfo, int kind)
@@ -1579,10 +1778,11 @@ static int tab_wanted(int fileinfo, int kind)
 		return 1;
 	f = playing_format();
 	if (f == GC_FMT_UNKNOWN)
-		return kind == P_GEN || kind == P_INFO;
+		return kind == P_GEN || kind == P_MONITOR || kind == P_INFO;
 	exp = playing_nsf_exp();
 	switch (kind) {
 	case P_GEN:
+	case P_MONITOR:
 	case P_INFO:
 		return 1;
 	case P_NSF:
@@ -1626,7 +1826,7 @@ static int gc_open_sheet(HWND parent, int fileinfo)
 	PROPSHEETPAGEA psp[24];
 	PROPSHEETHEADERA psh;
 	INITCOMMONCONTROLSEX icc;
-	int i, n = 0, info_at = 0;
+	int i, n = 0, info_at = 0, mon_at = 0;
 	struct {
 		const char *title;
 		WORD id;
@@ -1650,10 +1850,12 @@ static int gc_open_sheet(HWND parent, int fileinfo)
 		{ "GSF", IDD_TAB_GSF, TabGsfProc, P_GSF },
 		{ "USF", IDD_TAB_USF, TabUsfProc, P_USF },
 		{ "2SF", IDD_TAB_2SF, Tab2sfProc, P_2SF },
+		{ "Chips & Tracker", IDD_TAB_MONITOR, TabMonitorProc, P_MONITOR },
 		{ "File Info", IDD_TAB_INFO, TabInfoProc, P_INFO }
 	};
 	if (!g_hinst)
 		return 0;
+	register_monitor_canvas_class();
 	ensure_cfg();
 	g_cfg_edit = g_cfg;
 	g_sheet_fileinfo = fileinfo;
@@ -1668,6 +1870,8 @@ static int gc_open_sheet(HWND parent, int fileinfo)
 	for (i = 0; i < (int)(sizeof pages / sizeof pages[0]); ++i) {
 		if (!tab_wanted(fileinfo, pages[i].kind))
 			continue;
+		if (pages[i].kind == P_MONITOR)
+			mon_at = n;
 		if (pages[i].kind == P_INFO)
 			info_at = n;
 		psp[n].dwSize = sizeof(PROPSHEETPAGEA);
@@ -1688,7 +1892,7 @@ static int gc_open_sheet(HWND parent, int fileinfo)
 	psh.hInstance = g_hinst;
 	psh.pszCaption = fileinfo ? "Game Music — File Info" : "Game Music";
 	psh.nPages = (UINT)n;
-	psh.nStartPage = (fileinfo || g_play) ? (UINT)info_at : 0u;
+	psh.nStartPage = g_play ? (UINT)mon_at : (fileinfo ? (UINT)info_at : 0u);
 	psh.ppsp = psp;
 	return (int)PropertySheetA(&psh);
 }
@@ -1877,10 +2081,15 @@ static DWORD WINAPI gc_Open(const char *filename, XMPFILE file)
 		return 0;
 	}
 	close_if_opened(file, opened);
-	g_play = open_from(filename, data, len);
-	free(data);
-	if (!g_play)
-		return 0;
+	{
+		gc_player *pl = open_from(filename, data, len);
+		free(data);
+		if (!pl)
+			return 0;
+		play_lock();
+		g_play = pl;
+		play_unlock();
+	}
 	{
 		gc_info inf;
 		gc_player_info(g_play, &inf);
@@ -1975,6 +2184,11 @@ static void WINAPI gc_GetGeneralInfo(char *buf)
 	write_kv(&p, end, "Format", gc_format_name(inf.format));
 	write_kv(&p, end, "Engine", gc_player_engine_name(g_play));
 	write_kv(&p, end, "System", inf.system);
+	{
+		char chs[160];
+		gc_player_format_chips(&inf, chs, sizeof chs);
+		write_kv(&p, end, "Chips", chs);
+	}
 	snprintf(num, sizeof num, "%d / %d", gc_player_current_track(g_play) + 1,
 	         gc_player_track_count(g_play));
 	write_kv(&p, end, "Track", num);
@@ -2258,6 +2472,100 @@ static void WINAPI shortcut_save_nsfe(void)
 }
 #endif
 
+static void WINAPI gc_GetSamples(char *buf)
+{
+	char local[4096];
+	char line[160];
+	gc_live_state live;
+	int i;
+	if (!buf)
+		return;
+	buf[0] = '\0';
+	if (!snapshot_live_for_ui(&live, NULL, 0, NULL) || !live.valid)
+		return;
+	local[0] = '\0';
+	if (live.chips_str[0]) {
+		snprintf(line, sizeof line, "Chips: %s", live.chips_str);
+		append_line(local, sizeof local, line);
+		append_line(local, sizeof local, "");
+	}
+	for (i = 0; i < live.ch_count; ++i) {
+		const gc_ch_status *ch = &live.ch[i];
+		const char *cn = (ch->chip_idx < (uint8_t)live.chip_count)
+		                     ? live.chips[ch->chip_idx].name : "";
+		const char *kind = (ch->kind == GC_CH_KIND_NOISE) ? "Noise"
+		                 : (ch->kind == GC_CH_KIND_PCM)   ? "PCM/Sample" : "Tone";
+		snprintf(line, sizeof line, "%02d\t[%-8s]  %-6s  (%s)%s",
+		         i + 1, cn, ch->name, kind, ch->muted ? "  [MUTED]" : "");
+		append_line(local, sizeof local, line);
+	}
+	bounded_copy(buf, INFO_WRITE_MAX, local);
+}
+
+#ifdef _WIN32
+static BOOL WINAPI gc_VisOpen(DWORD colors[3])
+{
+	if (!g_xmp_vis_open) {
+		gc_vis_init(&g_xmp_vis);
+		g_xmp_vis_open = 1;
+	}
+	if (colors)
+		gc_vis_set_colors(&g_xmp_vis, colors);
+	return TRUE;
+}
+
+static void WINAPI gc_VisClose(void)
+{
+	if (g_xmp_vis_open) {
+		gc_vis_free(&g_xmp_vis);
+		g_xmp_vis_open = 0;
+	}
+}
+
+static void WINAPI gc_VisSize(HDC dc, SIZE *size)
+{
+	(void)dc;
+	if (!size)
+		return;
+	size->cx = 540;
+	size->cy = 280;
+}
+
+static BOOL WINAPI gc_VisRenderDC(HDC dc, SIZE size, DWORD flags)
+{
+	gc_live_state live;
+	gc_tracker_row rows[GC_TRACKER_ROWS];
+	int nrows = 0;
+	(void)flags;
+	if (!dc || size.cx < 8 || size.cy < 8)
+		return FALSE;
+	if (!g_xmp_vis_open) {
+		gc_vis_init(&g_xmp_vis);
+		g_xmp_vis_open = 1;
+	}
+	snapshot_live_for_ui(&live, rows, GC_TRACKER_ROWS, &nrows);
+	gc_vis_render(&g_xmp_vis, dc, (int)size.cx, (int)size.cy,
+	              &live, rows, nrows, current_audible_ms());
+	return TRUE;
+}
+
+static void WINAPI gc_VisButton(DWORD x, DWORD y)
+{
+	int slot = -1;
+	int act;
+	if (!g_xmp_vis_open)
+		return;
+	act = gc_vis_click(&g_xmp_vis, (int)x, (int)y, &slot);
+	if (act == 2 && slot >= 0)
+		toggle_live_mute_slot(slot);
+}
+
+static void WINAPI gc_VisConfig(HWND win)
+{
+	gc_Config(win);
+}
+#endif
+
 static DWORD WINAPI gc_GetSubSongs(float *length)
 {
 	int n, i, sum = 0;
@@ -2303,12 +2611,23 @@ static XMPIN g_xmpin = {
 	NULL,
 	gc_Process,
 	gc_WriteFile,
-	NULL,
+	gc_GetSamples,
 	gc_GetSubSongs,
 	NULL,
 	NULL,
+#ifdef _WIN32
+	"Chips & Tracker",
+	gc_VisOpen,
+	gc_VisClose,
+	gc_VisSize,
+	NULL,
+	gc_VisRenderDC,
+	gc_VisButton,
+	gc_VisConfig,
+#else
 	NULL,
 	NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+#endif
 	NULL,
 	NULL,
 	NULL /* no Options DLGPROC */
@@ -2323,6 +2642,7 @@ static XMPIN *WINAPI xmpin_get_interface_impl(DWORD face, InterfaceProc faceproc
 	xmpfin = (XMPFUNC_IN *)faceproc(XMPFUNC_IN_FACE);
 	xmpfmisc = (XMPFUNC_MISC *)faceproc(XMPFUNC_MISC_FACE);
 	xmpffile = (XMPFUNC_FILE *)faceproc(XMPFUNC_FILE_FACE);
+	xmpfstatus = (XMPFUNC_STATUS *)faceproc(XMPFUNC_STATUS_FACE);
 	if (!xmpfin || !xmpfmisc || !xmpffile)
 		return NULL;
 	if (!xmpfmisc->Alloc || !xmpffile->Read)
@@ -2350,9 +2670,26 @@ BOOL WINAPI DllMain(HINSTANCE hDLL, DWORD reason, LPVOID reserved)
 	if (reason == DLL_PROCESS_ATTACH) {
 #ifdef _WIN32
 		g_hinst = hDLL;
+		InitializeCriticalSection(&g_play_cs);
+		g_play_cs_ok = 1;
 		DisableThreadLibraryCalls(hDLL);
 #else
 		(void)hDLL;
+#endif
+	} else if (reason == DLL_PROCESS_DETACH) {
+#ifdef _WIN32
+		if (g_xmp_vis_open) {
+			gc_vis_free(&g_xmp_vis);
+			g_xmp_vis_open = 0;
+		}
+		if (g_dlg_vis_ready) {
+			gc_vis_free(&g_dlg_vis);
+			g_dlg_vis_ready = 0;
+		}
+		if (g_play_cs_ok) {
+			DeleteCriticalSection(&g_play_cs);
+			g_play_cs_ok = 0;
+		}
 #endif
 	}
 	return TRUE;

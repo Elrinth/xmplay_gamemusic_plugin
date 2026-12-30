@@ -360,6 +360,108 @@ static const char *gsf_vname(gc_eng_state *st, int i)
 	return n[i];
 }
 
+static int gsf_live(gc_eng_state *st, gc_live_state *out)
+{
+	gsf_state *s = (gsf_state *)st;
+	int c_psg, c_dma;
+	if (!s || !s->gba || !out)
+		return 0;
+	c_psg = out->chip_count++;
+	snprintf(out->chips[c_psg].name, sizeof out->chips[c_psg].name, "GBA PSG");
+	out->chips[c_psg].color_id = 0;
+	out->chips[c_psg].ch_count = 4;
+	c_dma = out->chip_count++;
+	snprintf(out->chips[c_dma].name, sizeof out->chips[c_dma].name, "GBA DMA");
+	out->chips[c_dma].color_id = 1;
+	out->chips[c_dma].ch_count = 2;
+
+	const u8 *io = s->gba->ioMem;
+	int nr52 = io ? io[0x84] : 0;
+	int master_on = (nr52 & 0x80) != 0;
+	int cnt_h = io ? ((int)io[0x82] | ((int)io[0x83] << 8)) : 0;
+
+	/* PSG 1 (Sq1): NR11=0x62, NR12=0x63, NR13=0x64, NR14=0x65 */
+	{
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		int raw = io ? ((int)io[0x64] | (((int)io[0x65] & 7) << 8)) : 0;
+		int vol = io ? ((io[0x63] >> 4) & 15) : 0;
+		int on = master_on && (nr52 & 1) && vol > 0;
+		double hz = raw < 2048 ? (131072.0 / (double)(2048 - raw)) : 0.0;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "Sq1");
+		c->chip_idx = (uint8_t)c_psg; c->mute_slot = 0; c->kind = GC_CH_KIND_TONE;
+		c->key_on = (uint8_t)on;
+		c->inst = io ? (int16_t)((io[0x62] >> 6) & 3) : -1;
+		c->note = on ? (int16_t)gc_hz_to_note(hz) : 0;
+		c->freq_hz = (on && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+		c->vol_raw = (uint8_t)vol; c->vol = on ? (uint8_t)(vol * 17) : 0; c->vu = c->vol;
+	}
+	/* PSG 2 (Sq2): NR21=0x68, NR22=0x69, NR23=0x6C, NR24=0x6D */
+	{
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		int raw = io ? ((int)io[0x6C] | (((int)io[0x6D] & 7) << 8)) : 0;
+		int vol = io ? ((io[0x69] >> 4) & 15) : 0;
+		int on = master_on && (nr52 & 2) && vol > 0;
+		double hz = raw < 2048 ? (131072.0 / (double)(2048 - raw)) : 0.0;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "Sq2");
+		c->chip_idx = (uint8_t)c_psg; c->mute_slot = 1; c->kind = GC_CH_KIND_TONE;
+		c->key_on = (uint8_t)on;
+		c->inst = io ? (int16_t)((io[0x68] >> 6) & 3) : -1;
+		c->note = on ? (int16_t)gc_hz_to_note(hz) : 0;
+		c->freq_hz = (on && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+		c->vol_raw = (uint8_t)vol; c->vol = on ? (uint8_t)(vol * 17) : 0; c->vu = c->vol;
+	}
+	/* PSG 3 (Wave): NR30=0x70, NR32=0x73, NR33=0x74, NR34=0x75 */
+	{
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		static const int wvol[4] = { 0, 15, 8, 4 };
+		int raw = io ? ((int)io[0x74] | (((int)io[0x75] & 7) << 8)) : 0;
+		int vc = io ? ((io[0x73] >> 5) & 3) : 0;
+		int vol = wvol[vc];
+		int on = master_on && (nr52 & 4) && io && (io[0x70] & 0x80) && vol > 0;
+		double hz = raw < 2048 ? (65536.0 / (double)(2048 - raw)) : 0.0;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "Wav");
+		c->chip_idx = (uint8_t)c_psg; c->mute_slot = 2; c->kind = GC_CH_KIND_TONE;
+		c->key_on = (uint8_t)on; c->inst = (int16_t)vc;
+		c->note = on ? (int16_t)gc_hz_to_note(hz) : 0;
+		c->freq_hz = (on && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+		c->vol_raw = (uint8_t)vol; c->vol = on ? (uint8_t)(vol * 17) : 0; c->vu = c->vol;
+	}
+	/* PSG 4 (Noise): NR42=0x79, NR43=0x7C */
+	{
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		int vol = io ? ((io[0x79] >> 4) & 15) : 0;
+		int on = master_on && (nr52 & 8) && vol > 0;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "Noi");
+		c->chip_idx = (uint8_t)c_psg; c->mute_slot = 3; c->kind = GC_CH_KIND_NOISE;
+		c->key_on = (uint8_t)on; c->inst = io ? (int16_t)(io[0x7C] & 0xFF) : -1;
+		c->vol_raw = (uint8_t)vol; c->vol = on ? (uint8_t)(vol * 17) : 0; c->vu = c->vol;
+	}
+	/* DirectSound FIFO A & B */
+	for (int d = 0; d < 2; ++d) {
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		int en = master_on && ((d == 0) ? ((cnt_h & 0x0300) != 0) : ((cnt_h & 0x3000) != 0));
+		int pk = 0;
+		for (int k = 0; k < 32; ++k) {
+			int sv = (int)(int8_t)s->gba->pcm[d].fifo[k];
+			if (sv < 0) sv = -sv;
+			if (sv > pk) pk = sv;
+		}
+		int on = en && pk > 1;
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, d == 0 ? "DmaA" : "DmaB");
+		c->chip_idx = (uint8_t)c_dma; c->mute_slot = (int8_t)(8 + d); c->kind = GC_CH_KIND_PCM;
+		c->key_on = (uint8_t)on; c->inst = -1;
+		c->vol_raw = on ? (uint8_t)(pk > 127 ? 127 : pk) : 0xFF;
+		c->vol = on ? (uint8_t)(pk * 2 > 255 ? 255 : pk * 2) : 0;
+		c->vu = c->vol;
+	}
+	return 1;
+}
+
 static const gc_eng_ops ops = {
 	"VIOGSF",
 	GC_ENG_GSF,
@@ -378,7 +480,8 @@ static const gc_eng_ops ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	gsf_live
 };
 
 const gc_eng_ops *gc_eng_gsf(void)

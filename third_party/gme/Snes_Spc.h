@@ -122,6 +122,7 @@ public:
 	uint8_t* smp_ram() { return m.ram.ram; }
 
 	void run_until( time_t t ) { run_until_( t ); }
+	Spc_Dsp const& dsp_ref() const { return dsp; }
 public:
 	BLARGG_DISABLE_NOTHROW
 

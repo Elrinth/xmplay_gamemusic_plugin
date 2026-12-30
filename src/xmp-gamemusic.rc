@@ -34,8 +34,8 @@
 #define IDC_MUTE0   1100
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,0,15,0
-PRODUCTVERSION 1,0,15,0
+FILEVERSION 1,0,16,0
+PRODUCTVERSION 1,0,16,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -48,12 +48,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Elrinth"
       VALUE "FileDescription", "XMPlay Game Music input plugin"
-      VALUE "FileVersion", "1.0.15"
+      VALUE "FileVersion", "1.0.16"
       VALUE "InternalName", "xmp-gamemusic"
       VALUE "LegalCopyright", "GPLv2+"
       VALUE "OriginalFilename", "xmp-gamemusic.dll"
       VALUE "ProductName", "xmp-gamemusic"
-      VALUE "ProductVersion", "1.0.15"
+      VALUE "ProductVersion", "1.0.16"
     END
   END
   BLOCK "VarFileInfo"
@@ -170,6 +170,10 @@ END
 #define IDD_TAB_VRC7 217
 #define IDD_TAB_5B 218
 #define IDD_TAB_2SF 219
+#define IDD_TAB_MONITOR 220
+#define IDC_MONITOR_CANVAS 1080
+#define IDC_MON_MODE 1081
+#define IDC_MON_UNMUTE 1082
 #define IDC_FILTER 1030
 #define IDC_MONO 1031
 #define IDC_USELEN 1032
@@ -664,4 +668,14 @@ BEGIN
   CONTROL "16", 1115, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 232, 80, 28, 12
   LTEXT "Supports both modern ROM-overlay sets and legacy SAVE-state 2SFs. Sibling .2sflib is not a playlist item and appears on File Info.", -1, 8, 104, 264, 28
   LTEXT "Fade tag 0 is a natural ending. Seek is reset + fast-forward.", -1, 8, 136, 264, 20
+END
+
+IDD_TAB_MONITOR DIALOG 0, 0, 280, 250
+STYLE DS_CONTROL | WS_CHILD | WS_VISIBLE
+FONT 8, "MS Shell Dlg"
+BEGIN
+  CONTROL "", IDC_MONITOR_CANVAS, "GameMusicMonitorCanvas", WS_CHILD | WS_VISIBLE | WS_BORDER, 4, 4, 272, 224
+  PUSHBUTTON "View: Split / Tracker / Chips", IDC_MON_MODE, 4, 232, 114, 14
+  PUSHBUTTON "Unmute all", IDC_MON_UNMUTE, 122, 232, 52, 14
+  LTEXT "Click channel header to mute", -1, 178, 234, 98, 10
 END

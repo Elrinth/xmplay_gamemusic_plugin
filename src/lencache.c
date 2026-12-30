@@ -134,7 +134,7 @@ int gc_len_cache_get(const char *cache_file, const char *path,
 		src[0] = csv[0] = game[0] = artist[0] = '\0';
 		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r')
 			continue;
-		if (strncmp(line, "v4 ", 3) == 0) {
+		if (strncmp(line, "v5 ", 3) == 0) {
 			if (sscanf(line + 3, "%x %llu %lld %d %d %31s %4095s",
 			           &hex, &sz, &mt, &fmt, &n, src, csv) < 6)
 				continue;
@@ -155,9 +155,11 @@ int gc_len_cache_get(const char *cache_file, const char *path,
 			found = 1;
 		} else if (strncmp(line, "v1 ", 3) == 0 ||
 		           strncmp(line, "v2 ", 3) == 0 ||
-		           strncmp(line, "v3 ", 3) == 0) {
+		           strncmp(line, "v3 ", 3) == 0 ||
+		           strncmp(line, "v4 ", 3) == 0) {
 			/* v1/v2: short APU-match false loops (Batman title 25s).
-			   v3: 45s phrase early-stop (Xtreme song 8 = 48s). */
+			   v3: 45s phrase early-stop (Xtreme song 8 = 48s).
+			   v4: stale defer_active cross-track clobber on subsong switch. */
 			continue;
 		} else if (strncmp(line, "t ", 2) == 0 && found) {
 			unsigned hex2 = 0;
@@ -211,7 +213,7 @@ int gc_len_cache_put(const char *cache_file, const char *path,
 	n = in->track_count;
 	if (n > GC_MAX_TRACKS)
 		n = GC_MAX_TRACKS;
-	fprintf(f, "v4 %08x %llu %lld %d %d %s ",
+	fprintf(f, "v5 %08x %llu %lld %d %d %s ",
 	        hex, (unsigned long long)size, (long long)mtime,
 	        (int)in->format, n, in->src[0] ? in->src : "measured");
 	for (i = 0; i < n; ++i)

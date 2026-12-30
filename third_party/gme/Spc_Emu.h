@@ -43,6 +43,7 @@ public:
 
 	// Prevents channels and global volumes from being phase-negated
 	void disable_surround( bool disable = true );
+	Snes_Spc const& spc_apu() const { return apu; }
 
 	static gme_type_t static_type() { return gme_spc_type; }
 

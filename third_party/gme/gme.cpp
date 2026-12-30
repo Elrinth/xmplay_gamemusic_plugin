@@ -437,3 +437,35 @@ const char* gme_type_system( gme_type_t type )
 	assert( type );
 	return type->system;
 }
+
+#ifndef GME_DISABLE_SPC
+#include "Spc_Emu.h"
+#endif
+
+int gme_spc_voice_state( Music_Emu const* me, int voice,
+                         int* pitch, int* env, int* srcn,
+                         int* vol, int* key_on )
+{
+#ifndef GME_DISABLE_SPC
+	if ( !me || me->type() != gme_spc_type || voice < 0 || voice >= 8 )
+		return 0;
+	Spc_Emu const* spc = static_cast<Spc_Emu const*>( me );
+	Spc_Dsp const& dsp = spc->spc_apu().dsp_ref();
+	int base = voice * 0x10;
+	int pl = dsp.dsp_reg( base + Spc_Dsp::v_pitchl );
+	int ph = dsp.dsp_reg( base + Spc_Dsp::v_pitchh ) & 0x3F;
+	int vl = (signed char)dsp.dsp_reg( base + Spc_Dsp::v_voll );
+	int vr = (signed char)dsp.dsp_reg( base + Spc_Dsp::v_volr );
+	if ( vl < 0 ) vl = -vl;
+	if ( vr < 0 ) vr = -vr;
+	if ( pitch )  *pitch = (ph << 8) | pl;
+	if ( env )    *env = dsp.voice_env( voice );
+	if ( srcn )   *srcn = dsp.dsp_reg( base + Spc_Dsp::v_srcn );
+	if ( vol )    *vol = vl > vr ? vl : vr;
+	if ( key_on ) *key_on = dsp.voice_active( voice );
+	return 1;
+#else
+	(void)me; (void)voice; (void)pitch; (void)env; (void)srcn; (void)vol; (void)key_on;
+	return 0;
+#endif
+}

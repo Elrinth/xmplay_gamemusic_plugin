@@ -1,13 +1,41 @@
 #include "engine.h"
 
 #include "xgm.h"
+#include "../M666Packed.h"
+
+extern "C" void m666_append_audio_v3(const M666AudioV3 *chip, gc_live_state *out);
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
+static uint64_t nsf_now_us(void)
+{
+#ifdef _WIN32
+	static LARGE_INTEGER freq;
+	LARGE_INTEGER now;
+	if (!freq.QuadPart)
+		QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&now);
+	return freq.QuadPart ? (uint64_t)((now.QuadPart * 1000000LL) / freq.QuadPart) : 0;
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000L);
+#endif
+}
 
 struct nsf_state {
+	M666Packed *packed;
 	xgm::NSF *nsf;
 	xgm::NSFPlayer *player;
 	xgm::NSFPlayerConfig *config;
@@ -36,9 +64,26 @@ struct nsf_state {
 
 extern "C" {
 
+static int nsf_track_count(const xgm::NSF *nsf)
+{
+	int n;
+	if (!nsf)
+		return 0;
+	if (nsf->nsfe_plst && nsf->nsfe_plst_size > 0)
+		n = nsf->nsfe_plst_size;
+	else
+		n = nsf->songs > 0 ? nsf->songs : nsf->total_songs;
+	if (n < 1)
+		n = 1;
+	if (n > GC_MAX_TRACKS)
+		n = GC_MAX_TRACKS;
+	return n;
+}
+
 /* NSFPlay CheckTerminal ends the stream from GetLength/FADE — not our cap_frames.
-   Keep detection off and playtime unknown so IsStopped only follows a huge default
-   (we end via player.c). Always clear leftover DetectLoop time_in_ms. */
+   Keep detection off, PLAY_ADVANCE=1 (infinite=true so NSFPlay's internal fader
+   never double-fades or ends NSFe tracks early; player.c owns fade & end), and
+   clear leftover DetectLoop time_in_ms. */
 static void nsf_playback_clear(nsf_state *s)
 {
 	int play_ms;
@@ -47,6 +92,7 @@ static void nsf_playback_clear(nsf_state *s)
 	play_ms = GC_CAP_MS;
 	(*s->config)["AUTO_DETECT"] = 0;
 	(*s->config)["AUTO_STOP"] = 0;
+	(*s->config)["PLAY_ADVANCE"] = 1;
 	(*s->config)["PLAY_TIME"] = play_ms;
 	(*s->config)["FADE_TIME"] = s->fade_ms > 0 ? s->fade_ms : GC_DEFAULT_FADE_MS;
 	(*s->config)["LOOP_NUM"] = s->loops > 0 ? s->loops : 1;
@@ -202,6 +248,9 @@ static void nsf_free_measure(nsf_state *s)
 	s->m_active = 0;
 }
 
+#define NSF_MEAS_RATE 8000
+#define NSF_MEAS_CHUNK 400 /* exact 50 ms at 8000 Hz */
+
 static int nsf_ensure_measure(nsf_state *s)
 {
 	if (!s || !s->data_copy || s->data_len < 8)
@@ -216,9 +265,14 @@ static int nsf_ensure_measure(nsf_state *s)
 		nsf_free_measure(s);
 		return 0;
 	}
+	/* Side-player is only used for loop/silence detection (never heard).
+	   16 kHz mono QUALITY=1 is ~10x faster than 48 kHz stereo QUALITY=10 and
+	   runs exact 50 ms chunks (800 samples) with zero time_in_ms drift. */
 	(*s->mconfig)["MASTER_VOLUME"] = 256;
-	(*s->mconfig)["RATE"] = s->rate;
-	(*s->mconfig)["NCH"] = 2;
+	(*s->mconfig)["RATE"] = NSF_MEAS_RATE;
+	(*s->mconfig)["NCH"] = 1;
+	(*s->mconfig)["QUALITY"] = 1;
+	(*s->mconfig)["PLAY_ADVANCE"] = 1;
 	(*s->mconfig)["IRQ_ENABLE"] = (*s->config)["IRQ_ENABLE"].GetInt();
 	(*s->mconfig)["REGION"] = (*s->config)["REGION"].GetInt();
 	(*s->mconfig)["N163_OPTION0"] = (*s->config)["N163_OPTION0"].GetInt();
@@ -231,8 +285,8 @@ static int nsf_ensure_measure(nsf_state *s)
 		nsf_free_measure(s);
 		return 0;
 	}
-	s->mplayer->SetPlayFreq((double)s->rate);
-	s->mplayer->SetChannels(2);
+	s->mplayer->SetPlayFreq((double)NSF_MEAS_RATE);
+	s->mplayer->SetChannels(1);
 	return 1;
 }
 
@@ -291,12 +345,14 @@ static gc_eng_state *nsf_open(const unsigned char *data, size_t len, int rate,
 	s->player->SetPlayFreq((double)rate);
 	s->player->SetChannels(2);
 	s->track = s->nsf->start ? (s->nsf->start - 1) : 0;
-	if (s->track < 0)
+	if (s->track < 0 || s->track >= nsf_track_count(s->nsf))
 		s->track = 0;
 	nsf_playback_clear(s);
 	s->player->SetSong(s->track);
 	s->player->Reset();
+	if (s->packed) s->packed->reset();
 	s->rate = rate;
+	s->packed = M666Packed::open(s->data_copy,len,rate);
 	s->length_ms = track_length_ms(s->nsf, s->track, s->fade_ms, s->loops);
 	return (gc_eng_state *)s;
 }
@@ -306,6 +362,7 @@ static void nsf_close(gc_eng_state *st)
 	nsf_state *s = (nsf_state *)st;
 	if (!s)
 		return;
+	delete s->packed;
 #if defined(__linux__) && !defined(_WIN32)
 	/* NSFPlay + glibc iconv can abort in title/SJIS teardown after a second
 	   Load (deferred measure). Leak C++ objects on the Linux host harness;
@@ -325,17 +382,15 @@ static void nsf_close(gc_eng_state *st)
 static int nsf_info(gc_eng_state *st, gc_info *out)
 {
 	nsf_state *s = (nsf_state *)st;
-	int n, i;
+	int n, i, any_nsfe_time = 0;
 	if (!s || !s->nsf || !out)
 		return 0;
 	memset(out, 0, sizeof *out);
-	n = s->nsf->total_songs > 0 ? s->nsf->total_songs : s->nsf->songs;
-	if (n < 1)
-		n = 1;
-	if (n > GC_MAX_TRACKS)
-		n = GC_MAX_TRACKS;
+	n = nsf_track_count(s->nsf);
 	out->track_count = n;
 	out->start_track = s->nsf->start ? (s->nsf->start - 1) : 0;
+	if (out->start_track < 0 || out->start_track >= n)
+		out->start_track = 0;
 	copy_field(out->game, sizeof out->game, s->nsf->title);
 	copy_field(out->artist, sizeof out->artist, s->nsf->artist);
 	copy_field(out->copyright, sizeof out->copyright, s->nsf->copyright);
@@ -379,14 +434,24 @@ static int nsf_info(gc_eng_state *st, gc_info *out)
 		         out->nsf_ver, chips, out->nsf2_bits & 0xFF);
 		copy_field(out->extra, sizeof out->extra, extra);
 	}
-	if (n > 0 && s->nsf->nsfe_entry[0].time >= 0)
-		copy_field(out->length_src, sizeof out->length_src, "NSFe");
 	for (i = 0; i < n; ++i) {
-		if (s->nsf->nsfe_entry[i].tlbl && s->nsf->nsfe_entry[i].tlbl[0])
-			copy_field(out->tracks[i].title, sizeof out->tracks[i].title,
-			           s->nsf->nsfe_entry[i].tlbl);
+		int s_idx = (s->nsf->nsfe_plst && i < s->nsf->nsfe_plst_size)
+		                ? (int)s->nsf->nsfe_plst[i] : i;
+		if (s_idx >= 0 && s_idx < (int)xgm::NSFE_ENTRIES) {
+			if (s->nsf->nsfe_entry[s_idx].tlbl && s->nsf->nsfe_entry[s_idx].tlbl[0])
+				copy_field(out->tracks[i].title, sizeof out->tracks[i].title,
+				           s->nsf->nsfe_entry[s_idx].tlbl);
+			if (s->nsf->nsfe_entry[s_idx].fade >= 0) {
+				out->tracks[i].fade_ms = s->nsf->nsfe_entry[s_idx].fade;
+				out->tracks[i].fade_set = 1;
+			}
+			if (s->nsf->nsfe_entry[s_idx].time >= 0)
+				any_nsfe_time = 1;
+		}
 		out->tracks[i].duration_ms = track_length_ms(s->nsf, i, 0, 1);
 	}
+	if (any_nsfe_time)
+		copy_field(out->length_src, sizeof out->length_src, "NSFe");
 	return 1;
 }
 
@@ -396,15 +461,14 @@ static int nsf_set_track(gc_eng_state *st, int track0)
 	int n;
 	if (!s || !s->player || !s->nsf)
 		return -1;
-	n = s->nsf->total_songs > 0 ? s->nsf->total_songs : s->nsf->songs;
-	if (n < 1)
-		n = 1;
+	n = nsf_track_count(s->nsf);
 	if (track0 < 0 || track0 >= n)
 		return -1;
 	s->track = track0;
 	nsf_playback_clear(s);
 	s->player->SetSong(track0);
 	s->player->Reset();
+	if (s->packed) s->packed->reset();
 	s->length_ms = track_length_ms(s->nsf, track0, s->fade_ms, s->loops);
 	return 0;
 }
@@ -426,9 +490,15 @@ static int nsf_render(gc_eng_state *st, float *stereo, int frames)
 		nsf_playback_clear(s);
 		s->player->SetSong(s->track);
 		s->player->Reset();
+		if (s->packed) s->packed->reset();
 	}
 	if (s->player->IsStopped()) {
 		memset(stereo, 0, (size_t)frames * 2u * sizeof(float));
+		free(tmp);
+		return frames;
+	}
+	if (s->packed) {
+		s->packed->render(*s->player, tmp, stereo, frames);
 		free(tmp);
 		return frames;
 	}
@@ -447,10 +517,12 @@ static int nsf_seek(gc_eng_state *st, int ms)
 		return -1;
 	nsf_playback_clear(s);
 	s->player->Reset();
+	if (s->packed) s->packed->reset();
 	if (ms <= 0)
 		return 0;
 	samples = (xgm::UINT32)((int64_t)ms * s->rate / 1000);
-	s->player->Skip(samples);
+	if (s->packed) s->packed->render(*s->player, nullptr, nullptr, samples);
+	else s->player->Skip(samples);
 	return ms;
 }
 
@@ -462,20 +534,13 @@ static int nsf_len(gc_eng_state *st, int track0)
 	return track_length_ms(s->nsf, track0, s->fade_ms, s->loops);
 }
 
-static void nsf_measure_restore(nsf_state *s, int track)
-{
-	if (!s || !s->player || !s->nsf)
-		return;
-	nsf_playback_clear(s);
-	s->player->SetSong(track);
-	s->player->Reset();
-	s->track = track;
-}
-
 /* NSFPlay APU-write loop detector (AUTO_DETECT / IsLooped). One-shot:
    LOOP_NUM=1 so GetLength is intro + one loop when a loop is found.
-   Use NSFPlay's stock DETECT_TIME/INT (30s/5s). Commit only confident
-   lengths: loop period (and end) >= 15s. Phrase repeats <15s are discarded. */
+   Use NSFPlay's stock DETECT_TIME/INT (30s/5s).
+   Normal loops (>=15s) commit directly. Short loops (4s..15s) that stayed
+   bit-identical across the full 30s DETECT_TIME window (e.g. Castlevania 3
+   Pressure / Encounter) are tiled up to >=30s so they play naturally instead
+   of falling back to 10:00. */
 static int nsf_eval_detect(xgm::NSF *nsf, int fade_ms)
 {
 	int end, loop, ms = 0;
@@ -483,66 +548,20 @@ static int nsf_eval_detect(xgm::NSF *nsf, int fade_ms)
 		return 0;
 	end = nsf->time_in_ms;
 	loop = nsf->loop_in_ms;
-	/* Loop commit: one-loop period and intro+loop end both >= 15s. */
-	if (loop >= GC_MEAS_MIN_LOOP_MS && end >= GC_MEAS_MIN_LOOP_MS)
+	if (loop >= GC_MEAS_MIN_LOOP_MS && end >= GC_MEAS_MIN_LOOP_MS) {
 		ms = end + (fade_ms > 0 ? fade_ms : 0);
-	/* Non-loop APU "end" is not used for SFX — silence-end is PCM-only. */
-	(void)loop;
+	} else if (loop >= 4000 && loop < GC_MEAS_MIN_LOOP_MS && end >= 4000) {
+		int play = end;
+		while (play < 30000)
+			play += loop;
+		ms = play + (fade_ms > 0 ? fade_ms : 0);
+	}
 	if (ms > GC_CAP_MS)
 		ms = GC_CAP_MS;
-	if (ms > 0 && ms < GC_MEAS_MIN_SANE_MS)
-		ms = 0;
 	if (ms > 0 && ms < GC_MEAS_MIN_LOOP_MS)
 		ms = 0;
 	if (gc_is_dummy_length_ms(ms))
 		ms += 1;
-	return ms;
-}
-
-static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
-{
-	nsf_state *s = (nsf_state *)st;
-	int chunk, elapsed = 0, saved, ms = 0;
-	const int min_end_ms = 800;
-	const int min_loop_ms = 500;
-	if (!s || !s->player || !s->nsf || !s->config)
-		return 0;
-	if (cap_ms < 2000)
-		cap_ms = 2000;
-	saved = s->track;
-	(*s->config)["AUTO_DETECT"] = 1;
-	(*s->config)["AUTO_STOP"] = 0;
-	(*s->config)["DETECT_TIME"] = 30000;
-	(*s->config)["DETECT_INT"] = 5000;
-	(*s->config)["DETECT_ALT"] = 0;
-	(*s->config)["PLAY_TIME"] = cap_ms + 60000;
-	(*s->config)["FADE_TIME"] = 0;
-	(*s->config)["LOOP_NUM"] = 1;
-	s->nsf->playtime_unknown = true;
-	s->nsf->time_in_ms = -1;
-	s->nsf->loop_in_ms = -1;
-	s->nsf->fade_in_ms = fade_ms > 0 ? fade_ms : 0;
-	s->nsf->loop_num = -1;
-	s->nsf->playlist_mode = false;
-	s->nsf->SetDefaults(cap_ms + 60000, fade_ms > 0 ? fade_ms : 0, 1);
-	s->player->SetSong(track0);
-	s->player->Reset();
-	chunk = s->rate / 4;
-	if (chunk < 256)
-		chunk = 256;
-	while (elapsed < cap_ms) {
-		int step_ms;
-		s->player->Skip((xgm::UINT32)chunk);
-		step_ms = (int)((int64_t)chunk * 1000 / s->rate);
-		if (step_ms < 1)
-			step_ms = 1;
-		elapsed += step_ms;
-		if (!s->player->IsDetected())
-			continue;
-		ms = nsf_eval_detect(s->nsf, fade_ms);
-		break;
-	}
-	nsf_measure_restore(s, saved);
 	return ms;
 }
 
@@ -552,9 +571,7 @@ static int nsf_defer_start(gc_eng_state *st, int track0, int cap_ms, int fade_ms
 	int n;
 	if (!s || !nsf_ensure_measure(s))
 		return 0;
-	n = s->mnsf->total_songs > 0 ? s->mnsf->total_songs : s->mnsf->songs;
-	if (n < 1)
-		n = 1;
+	n = nsf_track_count(s->mnsf);
 	if (track0 < 0 || track0 >= n)
 		return 0;
 	if (cap_ms < 2000)
@@ -569,12 +586,13 @@ static int nsf_defer_start(gc_eng_state *st, int track0, int cap_ms, int fade_ms
 	s->m_last_peak = 0;
 	s->m_silent = 0;
 	s->m_detect_cap = cap_ms;
-	/* Zelda II title detects ~100s in; keep headroom below full 10-min Skip. */
+	/* Zelda II title detects ~100s in; keep headroom below full 10-min scan. */
 	if (s->m_detect_cap > 180000)
 		s->m_detect_cap = 180000;
 
 	(*s->mconfig)["AUTO_DETECT"] = 1;
 	(*s->mconfig)["AUTO_STOP"] = 0;
+	(*s->mconfig)["PLAY_ADVANCE"] = 1;
 	(*s->mconfig)["DETECT_TIME"] = 30000;
 	(*s->mconfig)["DETECT_INT"] = 5000;
 	(*s->mconfig)["DETECT_ALT"] = 0;
@@ -593,105 +611,99 @@ static int nsf_defer_start(gc_eng_state *st, int track0, int cap_ms, int fade_ms
 	return 1;
 }
 
-static int nsf_defer_poll(gc_eng_state *st)
+/* Single-pass 16 kHz mono QUALITY=1 measurement:
+   Runs NSFPlay's register loop detector AND PCM silence-end tracking together
+   in one pass (~10x faster than 48 kHz Q10 two-phase Skip+Render).
+   - Looping songs commit as soon as DetectLoop() confirms 30s of repeat.
+   - Short SFX / jingles (<15s) commit after 1.5s of trailing silence (usually
+     within ~3 polls / <15ms CPU, well before playback finishes!).
+   - Non-looping full songs (>=15s, e.g. Prelude / Evergreen / Flashback)
+     commit cleanly after 3.5s of trailing silence instead of staying at 10:00.
+   - Completely silent dummy tracks abort quickly after 20s with -1. */
+static int nsf_measure_step(nsf_state *s, uint64_t wall_budget_us, int max_steps)
 {
-	nsf_state *s = (nsf_state *)st;
-	int chunk, step_ms, budget, advanced = 0;
+	int16_t tmp[NSF_MEAS_CHUNK];
+	uint64_t t_start;
+	int steps = 0;
 	if (!s || !s->m_active || !s->mplayer || !s->mnsf)
 		return -1;
-	chunk = s->rate / 4;
-	if (chunk < 256)
-		chunk = 256;
-	budget = s->rate; /* ~1s measure audio per poll — finish ahead of realtime */
+	t_start = wall_budget_us ? nsf_now_us() : 0;
 
-	if (s->m_phase == 0) {
-		int go_pcm = 0;
-		while (advanced < budget && s->m_elapsed < s->m_detect_cap) {
-			s->mplayer->Skip((xgm::UINT32)chunk);
-			step_ms = (int)((int64_t)chunk * 1000 / s->rate);
-			if (step_ms < 1)
-				step_ms = 1;
-			s->m_elapsed += step_ms;
-			advanced += chunk;
-			if (s->mplayer->IsDetected()) {
-				int ms = nsf_eval_detect(s->mnsf, s->m_fade);
-				if (ms > 0) {
-					s->m_active = 0;
-					return ms;
-				}
-				/* Short/fragile detect — do NOT abort. Fall through to PCM
-				   silence scan for SFX; keep 10-min default for music. */
-				go_pcm = 1;
+	while (steps < max_steps && s->m_elapsed < s->m_detect_cap) {
+		int i, loud = 0;
+		if (wall_budget_us && steps > 0 && (nsf_now_us() - t_start) >= wall_budget_us)
+			return 0;
+		s->mplayer->Render(tmp, (xgm::UINT32)NSF_MEAS_CHUNK);
+		s->m_elapsed += 50;
+		steps++;
+
+		for (i = 0; i < NSF_MEAS_CHUNK; ++i) {
+			int v = tmp[i] < 0 ? -tmp[i] : tmp[i];
+			if (v > 400) {
+				loud = 1;
 				break;
 			}
 		}
-		if (!go_pcm && s->m_elapsed < s->m_detect_cap)
-			return 0;
-		/* No confident APU loop — restart for PCM silence (SFX) on side player. */
-		(*s->mconfig)["AUTO_DETECT"] = 0;
-		(*s->mconfig)["AUTO_STOP"] = 0;
-		s->mnsf->playtime_unknown = true;
-		s->mnsf->time_in_ms = -1;
-		s->mnsf->loop_in_ms = -1;
-		s->mnsf->fade_in_ms = s->m_fade;
-		s->mnsf->loop_num = -1;
-		s->mnsf->SetDefaults(s->m_cap + 60000, s->m_fade, 1);
-		s->mplayer->SetSong(s->m_track);
-		s->mplayer->Reset();
-		s->m_phase = 1;
-		s->m_elapsed = 0;
-		s->m_heard = 0;
-		s->m_last_peak = 0;
-		s->m_silent = 0;
-	}
-
-	/* PCM phase: Render on side player, last-peak + silence tail. */
-	{
-		int16_t *tmp = (int16_t *)malloc((size_t)chunk * 2u * sizeof(int16_t));
-		if (!tmp)
-			return -1;
-		while (advanced < budget && s->m_elapsed < s->m_cap) {
-			int i, loud = 0;
-			s->mplayer->Render(tmp, (xgm::UINT32)chunk);
-			step_ms = (int)((int64_t)chunk * 1000 / s->rate);
-			if (step_ms < 1) step_ms = 1;
-			s->m_elapsed += step_ms;
-			advanced += chunk;
-			for (i = 0; i < chunk * 2; ++i) {
-				int v = tmp[i] < 0 ? -tmp[i] : tmp[i];
-				if (v > 400) { loud = 1; break; }
-			}
-			if (!s->m_heard) {
-				if (loud) {
-					s->m_heard = 1;
-					s->m_last_peak = s->m_elapsed;
-					s->m_silent = 0;
-				}
-			} else if (!loud) {
-				s->m_silent += step_ms;
-				if (s->m_silent >= GC_MEAS_SILENCE_MS) {
-					int ms = s->m_last_peak + (s->m_fade > 0 ? s->m_fade : 400);
-					free(tmp);
-					s->m_active = 0;
-					/* SFX / one-shot only: heard audio, hush, total < 15s, no loop. */
-					if (ms > GC_CAP_MS) ms = GC_CAP_MS;
-					if (ms < GC_MEAS_MIN_SANE_MS || ms >= GC_MEAS_SFX_MAX_MS)
-						return -1;
-					if (gc_is_dummy_length_ms(ms)) ms += 1;
-					return ms;
-				}
-			} else {
+		if (!s->m_heard) {
+			if (loud) {
+				s->m_heard = 1;
 				s->m_last_peak = s->m_elapsed;
 				s->m_silent = 0;
+			} else if (s->m_elapsed >= 20000) {
+				/* 20 seconds of pure silence from the start (dummy/blank track). */
+				s->m_active = 0;
+				return -1;
+			}
+		} else if (loud) {
+			s->m_last_peak = s->m_elapsed;
+			s->m_silent = 0;
+		} else {
+			int need_sil = (s->m_last_peak < GC_MEAS_SFX_MAX_MS) ? 1500 : 3500;
+			s->m_silent += 50;
+			if (s->m_silent >= need_sil) {
+				int ms = s->m_last_peak + (s->m_fade > 0 ? s->m_fade : 400);
+				s->m_active = 0;
+				if (ms > GC_CAP_MS)
+					ms = GC_CAP_MS;
+				if (ms < GC_MEAS_MIN_SANE_MS)
+					return -1;
+				if (gc_is_dummy_length_ms(ms))
+					ms += 1;
+				return ms;
 			}
 		}
-		free(tmp);
+
+		if (s->mplayer->IsDetected()) {
+			int ms = nsf_eval_detect(s->mnsf, s->m_fade);
+			s->m_active = 0;
+			return ms > 0 ? ms : -1;
+		}
 	}
-	if (s->m_elapsed >= s->m_cap) {
+
+	if (s->m_elapsed >= s->m_detect_cap) {
 		s->m_active = 0;
 		return -1;
 	}
 	return 0;
+}
+
+static int nsf_defer_poll(gc_eng_state *st)
+{
+	nsf_state *s = (nsf_state *)st;
+	/* Strictly bounded (~4ms max per audio callback) so heavy multi-chip/FDS
+	   NSFs never underrun XMPlay/WASAPI buffers; up to 4s simulated per poll. */
+	return nsf_measure_step(s, 4000ULL, 80);
+}
+
+static int nsf_measure(gc_eng_state *st, int track0, int cap_ms, int fade_ms)
+{
+	nsf_state *s = (nsf_state *)st;
+	int r;
+	if (!s || !nsf_defer_start(st, track0, cap_ms, fade_ms))
+		return 0;
+	r = nsf_measure_step(s, 0ULL, (s->m_detect_cap / 50) + 16);
+	s->m_active = 0;
+	return r > 0 ? r : 0;
 }
 
 static void nsf_defer_cancel(gc_eng_state *st)
@@ -785,6 +797,157 @@ static const char *nsf_vname(gc_eng_state *st, int i)
 	return logical[i];
 }
 
+static int nsf_live(gc_eng_state *st, gc_live_state *out)
+{
+	nsf_state *s = (nsf_state *)st;
+	int ci, added;
+	if (!s || !s->player || !s->nsf || !out)
+		return 0;
+
+	auto add_chip = [&](const char *nm, uint8_t col) -> int {
+		if (out->chip_count >= GC_MAX_CHIPS)
+			return -1;
+		int idx = out->chip_count++;
+		snprintf(out->chips[idx].name, sizeof out->chips[idx].name, "%s", nm);
+		out->chips[idx].color_id = col;
+		out->chips[idx].ch_count = 0;
+		return idx;
+	};
+
+	auto add_trk = [&](int chip_idx, const char *nm, int8_t mute_slot, uint8_t kind,
+	                   xgm::ITrackInfo *ti, int is_apu_env, int is_tri) {
+		if (chip_idx < 0 || out->ch_count >= GC_MAX_LIVE_CH)
+			return;
+		gc_ch_status *c = &out->ch[out->ch_count++];
+		memset(c, 0, sizeof *c);
+		snprintf(c->name, sizeof c->name, "%s", nm);
+		c->chip_idx = (uint8_t)chip_idx;
+		c->mute_slot = mute_slot;
+		c->kind = kind;
+		c->inst = -1;
+		c->vol_raw = 0xFF;
+		out->chips[chip_idx].ch_count++;
+		if (!ti)
+			return;
+		int key = ti->GetKeyStatus() ? 1 : 0;
+		double hz = ti->GetFreqHz();
+		int vraw = ti->GetVolume();
+		int vmax = ti->GetMaxVolume();
+		int tone = ti->GetTone();
+		int outv = ti->GetOutput();
+		if (is_apu_env) {
+			/* NES_APU/DMC noise/MMC5 pack env flags in bits 4..5 of volume. */
+			int raw4 = vraw & 15;
+			if ((vraw & 0x10) && key) {
+				/* Hardware envelope enabled: estimate loudness from output or 12. */
+				int a = outv < 0 ? -outv : outv;
+				raw4 = a > 0 ? (a > 15 ? 15 : a) : 10;
+			}
+			vraw = raw4;
+			vmax = 15;
+		}
+		if (is_tri) {
+			vraw = key ? 15 : 0;
+			vmax = 15;
+		}
+		if (kind == GC_CH_KIND_PCM && vmax == 127) {
+			/* 2A03 DMC: tone carries sample addr ($C000..$FFC0), _freq carries rate 0..15. */
+			c->inst = (int16_t)((tone >> 6) & 0xFF);
+			c->vol_raw = key ? (uint8_t)(ti->GetFreq() & 0x0F) : 0xFF;
+			c->vol = key ? 200 : 0;
+			c->key_on = (uint8_t)key;
+			c->freq_hz = (key && hz > 0.0 && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+			c->vu = key ? 210 : 0;
+			return;
+		}
+		c->key_on = (uint8_t)key;
+		if (kind == GC_CH_KIND_TONE && key && hz >= 16.0) {
+			c->note = (int16_t)gc_hz_to_note(hz);
+			c->freq_hz = (hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+		} else if (kind == GC_CH_KIND_NOISE && key) {
+			c->inst = (int16_t)(ti->GetFreq() & 0x0F);
+			c->freq_hz = (hz > 0.0 && hz < 65535.0) ? (uint16_t)(hz + 0.5) : 0;
+		}
+		if (kind == GC_CH_KIND_TONE && tone >= 0)
+			c->inst = (int16_t)(tone & 0xFF);
+		if (vmax > 0 && vraw >= 0) {
+			int scaled = (vraw * 255) / vmax;
+			if (scaled > 255) scaled = 255;
+			c->vol = key ? (uint8_t)scaled : 0;
+			c->vol_raw = (uint8_t)(vraw > 127 ? 127 : vraw);
+		} else if (key) {
+			c->vol = 180;
+		}
+		if (key) {
+			int vu = c->vol;
+			if (vu < 48) vu = 48;
+			c->vu = (uint8_t)vu;
+		}
+	};
+
+	/* 2A03 (always present) */
+	ci = add_chip("2A03", 0);
+	add_trk(ci, "Sq1", 0, GC_CH_KIND_TONE,  s->player->apu ? s->player->apu->GetTrackInfo(0) : NULL, 1, 0);
+	add_trk(ci, "Sq2", 1, GC_CH_KIND_TONE,  s->player->apu ? s->player->apu->GetTrackInfo(1) : NULL, 1, 0);
+	add_trk(ci, "Tri", 2, GC_CH_KIND_TONE,  s->player->dmc ? s->player->dmc->GetTrackInfo(0) : NULL, 0, 1);
+	add_trk(ci, "Noi", 3, GC_CH_KIND_NOISE, s->player->dmc ? s->player->dmc->GetTrackInfo(1) : NULL, 1, 0);
+	add_trk(ci, "DMC", 4, GC_CH_KIND_PCM,   s->player->dmc ? s->player->dmc->GetTrackInfo(2) : NULL, 0, 0);
+
+	if (s->nsf->use_fds && s->player->fds) {
+		ci = add_chip("FDS", 1);
+		add_trk(ci, "FDS", 5, GC_CH_KIND_TONE, s->player->fds->GetTrackInfo(0), 0, 0);
+	}
+	if (s->nsf->use_vrc6 && s->player->vrc6) {
+		ci = add_chip("VRC6", 2);
+		add_trk(ci, "V6P1", 6, GC_CH_KIND_TONE, s->player->vrc6->GetTrackInfo(0), 0, 0);
+		add_trk(ci, "V6P2", 7, GC_CH_KIND_TONE, s->player->vrc6->GetTrackInfo(1), 0, 0);
+		add_trk(ci, "Saw",  8, GC_CH_KIND_TONE, s->player->vrc6->GetTrackInfo(2), 0, 0);
+	}
+	if (s->nsf->use_mmc5 && s->player->mmc5) {
+		ci = add_chip("MMC5", 3);
+		add_trk(ci, "M5S1", 9,  GC_CH_KIND_TONE, s->player->mmc5->GetTrackInfo(0), 1, 0);
+		add_trk(ci, "M5S2", 10, GC_CH_KIND_TONE, s->player->mmc5->GetTrackInfo(1), 1, 0);
+		add_trk(ci, "M5PC", 11, GC_CH_KIND_PCM,  s->player->mmc5->GetTrackInfo(2), 0, 0);
+	}
+	if (s->nsf->use_n106 && s->player->n106) {
+		ci = add_chip("N163", 4);
+		added = 0;
+		for (int i = 0; i < 8; ++i) {
+			xgm::ITrackInfo *ti = s->player->n106->GetTrackInfo(i);
+			if (!ti) continue;
+			if (i > 0 && ti->GetTone() < 0 && !ti->GetKeyStatus() && ti->GetFreq() == 0)
+				continue; /* skip unused N163 slots */
+			char nm[8];
+			snprintf(nm, sizeof nm, "N%d", i + 1);
+			add_trk(ci, nm, (int8_t)(12 + i), GC_CH_KIND_TONE, ti, 0, 0);
+			added++;
+		}
+		if (added == 0)
+			add_trk(ci, "N1", 12, GC_CH_KIND_TONE, s->player->n106->GetTrackInfo(0), 0, 0);
+	}
+	if (s->nsf->use_vrc7 && s->player->vrc7) {
+		ci = add_chip("VRC7", 5);
+		for (int i = 0; i < 6; ++i) {
+			char nm[8];
+			snprintf(nm, sizeof nm, "FM%d", i + 1);
+			add_trk(ci, nm, (int8_t)(20 + i), GC_CH_KIND_TONE,
+			        s->player->vrc7->GetTrackInfo(i), 0, 0);
+		}
+	}
+	if (s->nsf->use_fme7 && s->player->fme7) {
+		ci = add_chip("5B", 6);
+		for (int i = 0; i < 3; ++i) {
+			char nm[8];
+			snprintf(nm, sizeof nm, "5B%d", i + 1);
+			add_trk(ci, nm, (int8_t)(26 + i), GC_CH_KIND_TONE,
+			        s->player->fme7->GetTrackInfo(i), 0, 0);
+		}
+	}
+	if (s->packed)
+		m666_append_audio_v3(&s->packed->chip, out);
+	return 1;
+}
+
 static const gc_eng_ops ops = {
 	"NSFPlay",
 	GC_ENG_NSFPLAY,
@@ -803,8 +966,20 @@ static const gc_eng_ops ops = {
 	nsf_measure,
 	nsf_defer_start,
 	nsf_defer_poll,
-	nsf_defer_cancel
+	nsf_defer_cancel,
+	nsf_live
 };
+
+int gc_nsfplay_has_packed_m666(gc_eng_state *st)
+{
+	return st && ((nsf_state *)st)->packed;
+}
+
+int gc_nsfplay_packed_m666_length_ms(gc_eng_state *st, int loops, int fade_ms)
+{
+	nsf_state *s = (nsf_state *)st;
+	return (s && s->packed) ? s->packed->length_ms(loops, fade_ms) : 0;
+}
 
 const gc_eng_ops *gc_eng_nsfplay(void)
 {

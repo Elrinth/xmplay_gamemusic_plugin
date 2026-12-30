@@ -34,6 +34,11 @@ void gc_player_apply_mute(gc_player *p, const gc_config *cfg);
 int gc_player_length_updated(gc_player *p, int *out_ms);
 /* Measure remaining untagged chip tracks (NSF export). 0 if NSFe / none. */
 int gc_player_measure_untagged_tracks(gc_player *p, int (*should_cancel)(void));
+/* Thread-safe snapshot of live chip/channel telemetry + chronological tracker rows. */
+int gc_player_get_live(gc_player *p, gc_live_state *out_state,
+                       gc_tracker_row *out_rows, int max_rows, int *out_nrows);
+/* Build human-readable sound-chip summary for any loaded file/info. */
+void gc_player_format_chips(const gc_info *inf, char *buf, size_t cap);
 
 #ifdef __cplusplus
 }

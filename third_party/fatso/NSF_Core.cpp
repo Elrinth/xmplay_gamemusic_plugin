@@ -1292,12 +1292,15 @@ int CNSFCore::LoadNSF(const CNSFFile* fl)
 	{
 		WriteMemory[0x06] = &CNSFCore::WriteMemory_FDSRAM;
 		WriteMemory[0x07] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x08] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x09] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x0A] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x0B] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x0C] = &CNSFCore::WriteMemory_FDSRAM;
-		WriteMemory[0x0D] = &CNSFCore::WriteMemory_FDSRAM;
+		if(nExternalSound == EXTSOUND_FDS)
+		{
+			WriteMemory[0x08] = &CNSFCore::WriteMemory_FDSRAM;
+			WriteMemory[0x09] = &CNSFCore::WriteMemory_FDSRAM;
+			WriteMemory[0x0A] = &CNSFCore::WriteMemory_FDSRAM;
+			WriteMemory[0x0B] = &CNSFCore::WriteMemory_FDSRAM;
+			WriteMemory[0x0C] = &CNSFCore::WriteMemory_FDSRAM;
+			WriteMemory[0x0D] = &CNSFCore::WriteMemory_FDSRAM;
+		}
 		ReadMemory[0x06] = &CNSFCore::ReadMemory_ROM;
 		ReadMemory[0x07] = &CNSFCore::ReadMemory_ROM;
 	}

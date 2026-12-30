@@ -397,6 +397,7 @@ static const gc_eng_ops ops = {
 	NULL,
 	NULL,
 	NULL,
+	NULL,
 	NULL
 };
 

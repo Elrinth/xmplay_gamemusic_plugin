@@ -286,6 +286,15 @@ static const char *gc_usf_vname(gc_eng_state *st, int)
 	return "";
 }
 
+static int gc_usf_live(gc_eng_state *st, gc_live_state *out)
+{
+	(void)st;
+	if (!out)
+		return 0;
+	/* Fall back to player master L/R peaks while exposing accurate N64 chip pills. */
+	return 0;
+}
+
 static const gc_eng_ops ops = {
 	"lazyusf2",
 	GC_ENG_USF,
@@ -304,7 +313,8 @@ static const gc_eng_ops ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	gc_usf_live
 };
 
 const gc_eng_ops *gc_eng_usf(void)
